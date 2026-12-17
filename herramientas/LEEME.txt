@@ -1,0 +1,19 @@
+PLAN CICLISTA E INTERVALS (gratis)
+
+Una vez
+1. Windows: instala Python desde python.org. En Mac puede que ya lo tengas.
+2. Descomprime esta carpeta donde quieras.
+3. En intervals.icu > Ajustes > Developer Settings, crea tu API Key.
+   No se la pases a nadie ni la pegues en un chat.
+4. En intervals.icu > Ajustes > Conexiones > Garmin, marca "Upload planned workouts".
+
+Cada semana
+1. En la app: Plan > Semana para Intervals.
+2. Doble clic en Sincronizar.bat (en Mac: python3 sincronizar.py en el Terminal).
+3. En la app: Forma > Elegir archivos .FIT, y elige los de la carpeta Salidas.
+
+La clave se guarda sin cifrar en tu carpeta de usuario, en el archivo
+.plan-ciclista-clave. Para borrarla: python sincronizar.py --borrar-clave
+Si el ordenador es compartido, bórrala al terminar.
+
+El programa solo cambia en Intervals las sesiones que el mismo ha creado.

@@ -1,0 +1,126 @@
+/* Servidor de Plan ciclista en Cloudflare Workers.
+   - Los archivos de public/ los sirve Cloudflare; aquí solo llega /api/*.
+   - Tus datos viven en un Durable Object con SQLite (plan gratuito).
+   Secretos necesarios: APP_PASSWORD (12 caracteres o más) e INTERVALS_API_KEY (opcional). */
+import { DurableObject } from 'cloudflare:workers';
+
+const DIAS_SESION = 90, MAX_DOC = 200_000;
+const DOC = /^(profile|(race|ov|ck|log|ride|test|meta)-[\w-]{1,60})$/, EV = /^plan-ciclista-\d{4}-\d{2}-\d{2}$/, FECHA = /^\d{4}-\d{2}-\d{2}$/;
+const json = (o, status = 200, h = {}) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...h } });
+const enc = new TextEncoder();
+const hmac = async (clave, txt) => {
+  const k = await crypto.subtle.importKey('raw', enc.encode(clave), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return [...new Uint8Array(await crypto.subtle.sign('HMAC', k, enc.encode(txt)))].map(b => b.toString(16).padStart(2, '0')).join('');
+};
+const igual = (a, b) => { if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
+
+export class Datos extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS fallos (ip TEXT PRIMARY KEY, n INTEGER NOT NULL, hasta INTEGER NOT NULL);');
+  }
+  todos() { return this.ctx.storage.sql.exec('SELECT id, data FROM docs').toArray(); }
+  poner(id, data) { this.ctx.storage.sql.exec('INSERT INTO docs (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data', id, data); }
+  ponerVarios(l) { this.ctx.storage.transactionSync(() => l.forEach(([id, data]) => this.poner(id, data))); }
+  borrar(id) { this.ctx.storage.sql.exec('DELETE FROM docs WHERE id = ?', id); }
+  /* 8 intentos por IP cada 15 minutos. Se cuenta antes de comprobar la contraseña. */
+  intento(ip) {
+    const t = Date.now(), s = this.ctx.storage.sql; s.exec('DELETE FROM fallos WHERE hasta < ?', t);
+    const f = s.exec('SELECT n FROM fallos WHERE ip = ?', ip).toArray()[0];
+    if (f && f.n >= 8) return false;
+    s.exec('INSERT INTO fallos (ip, n, hasta) VALUES (?, 1, ?) ON CONFLICT(ip) DO UPDATE SET n = n + 1', ip, t + 9e5); return true;
+  }
+  acierto(ip) { this.ctx.storage.sql.exec('DELETE FROM fallos WHERE ip = ?', ip); }
+}
+
+const sesion = async (req, env) => {
+  const c = /(?:^|;\s*)sesion=(\d+)\.([0-9a-f]{64})/.exec(req.headers.get('cookie') || '');
+  return !!c && +c[1] > Date.now() && igual(c[2], await hmac(env.APP_PASSWORD, 'sesion:' + c[1]));
+};
+const intervals = async (env, ruta, o = {}) => {
+  const base = env.INTERVALS_URL || 'https://intervals.icu';
+  const r = await fetch(base + '/api/v1' + ruta, { ...o, headers: { authorization: 'Basic ' + btoa('API_KEY:' + env.INTERVALS_API_KEY), 'user-agent': 'plan-ciclista/1.0', ...(o.body ? { 'content-type': 'application/json' } : {}) } });
+  if (!r.ok) {
+    const k = env.INTERVALS_API_KEY, deClave = r.status === 401 || (r.status === 403 && /json/.test(r.headers.get('content-type') || ''));
+    const t = deClave ? (/^i?\d+$/.test(k) ? 'En INTERVALS_API_KEY has puesto tu ID de atleta, no la API Key.' : `Intervals no acepta la clave (${r.status}). La guardada tiene ${k.length} caracteres: compárala con la API Key de Intervals.`)
+      : r.status === 403 ? 'Intervals ha respondido que bloquea la conexión desde Cloudflare (403). No es por tu clave.' : r.status === 429 ? 'Intervals ha respondido que hay demasiadas peticiones. Espera unos minutos.' : `Intervals ha respondido con un error (${r.status}).`;
+    throw Object.assign(new Error(t), { intervals: true });
+  }
+  return r;
+};
+
+async function api(req, env, url) {
+  const ruta = url.pathname, m = req.method;
+  if (!env.APP_PASSWORD || env.APP_PASSWORD.length < 12) return json({ error: 'Falta configurar APP_PASSWORD, con 12 caracteres o más.' }, 503);
+  if (m !== 'GET' && req.headers.get('origin') !== url.origin) return json({ error: 'Origen no permitido.' }, 403);
+  const db = env.DATOS.get(env.DATOS.idFromName('principal')), seg = url.protocol === 'https:' ? ' Secure;' : '';
+
+  if (ruta === '/api/login' && m === 'POST') {
+    const ip = req.headers.get('cf-connecting-ip') || 'local';
+    if (!await db.intento(ip)) return json({ error: 'Demasiados intentos. Espera 15 minutos.' }, 429);
+    const b = await req.json().catch(() => null), p = limpio(b && b.password);
+    if (!igual(await hmac('cmp', p), await hmac('cmp', env.APP_PASSWORD))) return json({ error: 'Contraseña incorrecta.' }, 401);
+    await db.acierto(ip);
+    const exp = Date.now() + DIAS_SESION * 864e5;
+    return json({ ok: true }, 200, { 'set-cookie': `sesion=${exp}.${await hmac(env.APP_PASSWORD, 'sesion:' + exp)}; Path=/; HttpOnly;${seg} SameSite=Strict; Max-Age=${DIAS_SESION * 86400}` });
+  }
+  if (!await sesion(req, env)) return json({ error: 'Hace falta entrar.', login: true }, 401);
+  if (ruta === '/api/logout' && m === 'POST') return json({ ok: true }, 200, { 'set-cookie': `sesion=; Path=/; HttpOnly;${seg} SameSite=Strict; Max-Age=0` });
+
+  if (ruta === '/api/docs' && m === 'GET') {
+    /* los datos ya son JSON válido: se unen sin volver a interpretarlos, para gastar poca CPU */
+    const t = (await db.todos()).map(d => JSON.stringify(d.id) + ':' + d.data).join(',');
+    return new Response(`{"docs":{${t}},"intervals":${!!env.INTERVALS_API_KEY}}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+  }
+  if (ruta === '/api/docs' && m === 'POST') { // recuperar una copia, hasta 100 datos por petición
+    const b = await req.json().catch(() => null), l = b && b.docs && typeof b.docs === 'object' ? Object.entries(b.docs).map(([k, v]) => [k, v && typeof v === 'object' && !Array.isArray(v) ? JSON.stringify(v) : '']) : [];
+    if (!l.length || l.length > 100 || !l.every(([k, v]) => DOC.test(k) && v && v.length <= MAX_DOC)) return json({ error: 'Copia no válida.' }, 400);
+    await db.ponerVarios(l); return json({ ok: true });
+  }
+  const d = /^\/api\/docs\/([\w-]+)$/.exec(ruta);
+  if (d) {
+    if (!DOC.test(d[1])) return json({ error: 'Dato no válido.' }, 400);
+    if (m === 'DELETE') { await db.borrar(d[1]); return json({ ok: true }); }
+    if (m === 'PUT') {
+      const t = await req.text(); let o = null; try { o = JSON.parse(t); } catch { /* no válido */ }
+      if (!o || typeof o !== 'object' || Array.isArray(o) || t.length > MAX_DOC) return json({ error: 'Dato no válido.' }, 400);
+      await db.poner(d[1], t); return json({ ok: true });
+    }
+  }
+
+  if (ruta.startsWith('/api/intervals/')) {
+    if (!env.INTERVALS_API_KEY) return json({ error: 'Falta configurar INTERVALS_API_KEY.' }, 503);
+    if (ruta === '/api/intervals/salidas' && m === 'GET') {
+      const a = url.searchParams.get('desde') || '', b = url.searchParams.get('hasta') || '';
+      if (!FECHA.test(a) || !FECHA.test(b)) return json({ error: 'Fechas no válidas.' }, 400);
+      const l = await (await intervals(env, `/athlete/0/activities?oldest=${a}&newest=${b}&fields=id,start_date_local,type,source,icu_ftp`)).json();
+      return json({ salidas: l.filter(x => x.source !== 'STRAVA' && /ride/i.test(x.type || '')).map(x => ({ id: String(x.id), fecha: String(x.start_date_local || '').slice(0, 10), ftp: +x.icu_ftp || null })), strava: l.filter(x => x.source === 'STRAVA').length });
+    }
+    const f = /^\/api\/intervals\/archivo\/(\w+)$/.exec(ruta);
+    if (f && m === 'GET') { const r = await intervals(env, `/activity/${f[1]}/${url.searchParams.has('fit') ? 'fit-file' : 'file'}`); /* ?fit: versión .FIT creada por Intervals */ return new Response(r.body, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } }); }
+    if (ruta === '/api/intervals/semana' && m === 'POST') {
+      const b = await req.json().catch(() => null), s = (v, n) => String(v == null ? '' : v).slice(0, n);
+      if (!b || !Array.isArray(b.events) || !Array.isArray(b.rest) || b.events.length + b.rest.length > 14) return json({ error: 'Semana no válida.' }, 400);
+      if (![...b.events.map(e => e && e.external_id), ...b.rest].every(i => EV.test(i))) return json({ error: 'Semana no válida.' }, 400);
+      const ev = b.events.map(e => ({ category: 'WORKOUT', type: 'Ride', start_date_local: e.external_id.slice(-10) + 'T00:00:00', name: s(e.name, 120), description: s(e.description, 4000), external_id: e.external_id }));
+      if (ev.length) await intervals(env, '/athlete/0/events/bulk?upsert=true', { method: 'POST', body: JSON.stringify(ev) });
+      /* solo toca sesiones creadas por esta app: las que han pasado a descanso */
+      if (b.rest.length) await intervals(env, '/athlete/0/events/bulk-delete', { method: 'PUT', body: JSON.stringify(b.rest.map(external_id => ({ external_id }))) });
+      return json({ enviadas: ev.length });
+    }
+  }
+  return json({ error: 'No existe.' }, 404);
+}
+
+/* los espacios o saltos de línea que se cuelan al pegar un secreto no cuentan */
+const limpio = v => typeof v === 'string' ? v.normalize('NFC').trim() : '';
+/* admite la clave pegada con comillas, espacios o el nombre delante */
+const limpiaClave = v => limpio(v).replace(/[^\x21-\x7e]/g, '').replace(/["'`]/g, '').replace(/^(INTERVALS_)?API_KEY[:=]/i, '');
+export default {
+  async fetch(req, env0) {
+    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, APP_PASSWORD: limpio(env0.APP_PASSWORD), INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
+    const url = new URL(req.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    try { return await api(req, env, url); } catch (e) { return json({ error: e.intervals ? e.message : 'Error del servidor.' }, e.intervals ? 502 : 500); }
+  }
+};

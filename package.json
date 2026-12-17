@@ -1,0 +1,18 @@
+{
+  "name": "plan-ciclista",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Plan de entrenamiento ciclista con Intervals.icu",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@garmin/fitsdk": "^21.223.0",
+    "wrangler": "^4.175.0"
+  }
+}

@@ -1,0 +1,3 @@
+# Copia este archivo como .dev.vars para probar en tu ordenador. No subas .dev.vars.
+APP_PASSWORD="cambia-esta-contrasena"
+INTERVALS_API_KEY=""
