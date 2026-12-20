@@ -303,17 +303,39 @@ const addTo = async (ll, snap) => { // un punto más: tramo nuevo desde el final
   const all = rPts();
   if (!all.length) { const seg = [[ll[0], ll[1], null]]; await gAlt(seg); ed.segs.push(seg); return; }
   const end = all[all.length - 1]; let seg;
-  if (snap) seg = (await gRoute([end, ll], prof2())).slice(1); else seg = straight(end, ll);
+  if (snap) seg = despur(await gRoute([end, ll], prof2())).slice(1); else seg = straight(end, ll);
   await gAlt(seg); if (seg.length) ed.segs.push(seg);
 };
-const addStroke = async line => { // trazo a mano: se convierte en puntos de paso cada 300 m
-  const wp = [line[0]]; let acc = 0;
-  for (let i = 1; i < line.length; i++) { acc += hv(line[i - 1], line[i]); if (acc >= (ed.snap ? 300 : 40)) { wp.push(line[i]); acc = 0; } }
-  if (hv(wp[wp.length - 1], line[line.length - 1]) > 20) wp.push(line[line.length - 1]);
+/* simplifica el trazo: deja solo los puntos donde cambia de dirección (Douglas-Peucker en metros) */
+const simplify = (l, tol) => {
+  if (l.length < 3) return l.slice();
+  const k = Math.cos(l[0][0] * Math.PI / 180) * 111320, xy = l.map(p => [p[1] * k, p[0] * 110540]), keep = new Uint8Array(l.length); keep[0] = keep[l.length - 1] = 1;
+  const st = [[0, l.length - 1]];
+  while (st.length) { const [a, b] = st.pop(); let m = -1, md = tol; const [x1, y1] = xy[a], [x2, y2] = xy[b], L2 = (x2 - x1) ** 2 + (y2 - y1) ** 2 || 1;
+    for (let i = a + 1; i < b; i++) { const t = Math.max(0, Math.min(1, ((xy[i][0] - x1) * (x2 - x1) + (xy[i][1] - y1) * (y2 - y1)) / L2)), d = Math.hypot(xy[i][0] - x1 - t * (x2 - x1), xy[i][1] - y1 - t * (y2 - y1)); if (d > md) { md = d; m = i; } }
+    if (m > 0) { keep[m] = 1; st.push([a, m], [m, b]); } }
+  return l.filter((_, i) => keep[i]);
+};
+/* quita los «ida y vuelta»: tramos que salen y vuelven al mismo punto en menos de 3 km */
+const despur = c => {
+  const out = []; let i = 0;
+  while (i < c.length) {
+    out.push(c[i]); let d = 0, cut = -1;
+    for (let j = i + 1; j < c.length && d < 3000; j++) { d += hv(c[j - 1], c[j]); if (j > i + 2 && d > 80 && hv(c[i], c[j]) < 25) cut = j; }
+    i = cut > 0 ? cut : i + 1;
+  }
+  return out;
+};
+const addStroke = async (line, mpp) => { // trazo a mano
+  let wp;
+  if (ed.snap) { // puntos de paso solo en las curvas del dibujo, como mucho cada 3 km
+    const s = simplify(line, Math.max(30, 18 * mpp)); wp = [s[0]];
+    for (let i = 1; i < s.length; i++) { const d = hv(s[i - 1], s[i]), n = Math.ceil(d / 3000); for (let k = 1; k < n; k++) wp.push([s[i - 1][0] + (s[i][0] - s[i - 1][0]) * k / n, s[i - 1][1] + (s[i][1] - s[i - 1][1]) * k / n]); wp.push(s[i]); }
+  } else { wp = [line[0]]; let acc = 0; for (let i = 1; i < line.length; i++) { acc += hv(line[i - 1], line[i]); if (acc >= 40) { wp.push(line[i]); acc = 0; } } if (hv(wp[wp.length - 1], line[line.length - 1]) > 20) wp.push(line[line.length - 1]); }
   const all = rPts(), seg = [];
   if (!all.length) seg.push([wp[0][0], wp[0][1], null]);
   const from = all.length ? [all[all.length - 1]] : [wp[0]];
-  if (ed.snap) { const c = await gRoute([...from, ...wp.slice(all.length ? 0 : 1)], prof2()); seg.push(...c.slice(1)); }
+  if (ed.snap) { const c = despur(await gRoute([...from, ...wp.slice(all.length ? 0 : 1)], prof2())); seg.push(...c.slice(1)); }
   else { let a = from[0]; for (const p of wp.slice(all.length ? 0 : 1)) { seg.push(...straight(a, p)); a = p; } }
   await gAlt(seg); if (seg.length) ed.segs.push(seg);
 };
@@ -327,21 +349,47 @@ const openEditor = async id => {
   ui.tab = 'rutas'; draw(); ed.mounted = true; scrollTo(0, 0);
   try { await leaflet(); } catch (e) { $('emap').textContent = 'No se ha podido cargar el mapa.'; return; }
   const L = window.L, el = $('emap'); if (!el) return;
-  emap = L.map(el, { scrollWheelZoom: true, doubleClickZoom: false });
+  emap = L.map(el, { scrollWheelZoom: true, doubleClickZoom: false, zoomSnap: .25, wheelPxPerZoomLevel: 90 });
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: 'Mapa &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · Rutas BRouter · Altitud Open-Meteo' }).addTo(emap);
   ed.line = L.polyline([], { color: cssColor('--c2'), weight: 5, opacity: .9 }).addTo(emap); ed.marks = L.layerGroup().addTo(emap); ed.tmp = L.polyline([], { color: cssColor('--c1'), weight: 4, dashArray: '6 6' }).addTo(emap);
   const all = rPts();
   if (all.length > 1) emap.fitBounds(L.latLngBounds(all.map(p => [p[0], p[1]])), { padding: [20, 20] });
   else { const c = (S.rides.slice().sort((a, b) => b.start - a.start).flatMap(x => x.climbs || []).find(x => x.la0 != null)); if (c) emap.setView([c.la0, c.lo0], 11); else emap.setView([40.42, -3.7], 6); }
   emap.on('click', e => { if (!ed.draw) job(() => addTo([e.latlng.lat, e.latlng.lng], ed.snap)); });
-  let line = null;
-  el.addEventListener('pointerdown', e => { if (!ed.draw || e.button > 0) return; e.preventDefault(); el.setPointerCapture(e.pointerId); const ll = emap.mouseEventToLatLng(e); line = [[ll.lat, ll.lng]]; ed.tmp.setLatLngs(line); });
-  el.addEventListener('pointermove', e => { if (!line) return; const ll = emap.mouseEventToLatLng(e), q = [ll.lat, ll.lng]; if (hv(line[line.length - 1], q) > 15) { line.push(q); ed.tmp.addLatLng(q); } });
-  const end = () => { if (!line) return; const l = line; line = null; ed.tmp.setLatLngs([]); if (l.length > 1 && l.reduce((a, p, i) => a + (i ? hv(l[i - 1], p) : 0), 0) > 50) job(() => addStroke(l)); };
+  /* modo dibujo: un dedo o el botón izquierdo dibujan; dos dedos, el botón derecho o la rueda mueven y acercan */
+  let line = null, pan = null, gest = null, lock = false; const ptr = new Map();
+  const cp = e => { const b = el.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+  const two = () => { const [a, b] = [...ptr.values()]; return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, d: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1 }; };
+  const stop = () => { line = null; ed.tmp.setLatLngs([]); };
+  el.addEventListener('contextmenu', e => { if (ed.draw) e.preventDefault(); });
+  el.addEventListener('pointerdown', e => {
+    if (!ed.draw || e.target.closest('.leaflet-control')) return;
+    e.preventDefault(); try { el.setPointerCapture(e.pointerId); } catch (x) { /* sin captura */ }
+    ptr.set(e.pointerId, cp(e));
+    if (e.pointerType === 'mouse' && e.button !== 0) { pan = cp(e); return; }
+    if (ptr.size === 1 && !lock) { const ll = emap.mouseEventToLatLng(e); line = [[ll.lat, ll.lng]]; ed.tmp.setLatLngs(line); }
+    else if (ptr.size === 2) { stop(); lock = true; gest = two(); } // el segundo dedo cancela el trazo y mueve el mapa
+  });
+  el.addEventListener('pointermove', e => {
+    if (!ed.draw || !ptr.has(e.pointerId)) return; const p = cp(e); ptr.set(e.pointerId, p);
+    if (pan) { emap.panBy([pan[0] - p[0], pan[1] - p[1]], { animate: false }); pan = p; return; }
+    if (gest && ptr.size >= 2) { const g = two(); emap.panBy([gest.x - g.x, gest.y - g.y], { animate: false }); const dz = Math.log2(g.d / gest.d);
+      if (Math.abs(dz) >= .25) { emap.setZoomAround(window.L.point(g.x, g.y), emap.getZoom() + Math.round(dz * 4) / 4, { animate: false }); gest = g; } else gest = { ...g, d: gest.d }; return; }
+    if (line) { const ll = emap.mouseEventToLatLng(e), q = [ll.lat, ll.lng]; if (hv(line[line.length - 1], q) > 15) { line.push(q); ed.tmp.addLatLng(q); } }
+  });
+  const end = e => {
+    ptr.delete(e.pointerId);
+    if (pan && e.pointerType === 'mouse') { pan = null; return; }
+    if (gest && ptr.size < 2) gest = null;
+    if (lock) { if (!ptr.size) lock = false; return; } // hasta levantar todos los dedos no se vuelve a dibujar
+    if (!line || ptr.size) return; const l = line; stop();
+    const z = emap.getZoom(), mpp = 156543 * Math.cos(l[0][0] * Math.PI / 180) / 2 ** z;
+    if (l.length > 1 && l.reduce((a, q, i) => a + (i ? hv(l[i - 1], q) : 0), 0) > 50) job(() => addStroke(l, mpp));
+  };
   el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
   renderRoute();
 };
-const setDraw = on => { ed.draw = on; const el = $('emap'); if (!emap || !el) return; if (on) { emap.dragging.disable(); el.style.touchAction = 'none'; el.classList.add('drawing'); } else { emap.dragging.enable(); el.style.touchAction = ''; el.classList.remove('drawing'); } $('rmode').textContent = on ? 'Mover el mapa' : 'Dibujar'; $('rmode').setAttribute('aria-pressed', on); $('rhint').textContent = on ? 'Traza la ruta con el dedo. Para mover el mapa, pulsa «Mover el mapa».' : 'Toca el mapa para añadir puntos. Con «Dibujar» trazas con el dedo.'; };
+const setDraw = on => { ed.draw = on; const el = $('emap'); if (!emap || !el) return; if (on) { emap.dragging.disable(); emap.touchZoom.disable(); el.style.touchAction = 'none'; el.classList.add('drawing'); } else { emap.dragging.enable(); emap.touchZoom.enable(); el.style.touchAction = ''; el.classList.remove('drawing'); } $('rmode').textContent = on ? 'Dejar de dibujar' : 'Dibujar'; $('rmode').setAttribute('aria-pressed', on); $('rhint').textContent = on ? 'Dibuja con un dedo o el botón izquierdo. Mueve el mapa con dos dedos o el botón derecho, y acerca con los dedos o la rueda.' : 'Toca el mapa para añadir puntos. Con «Dibujar» trazas con el dedo.'; };
 const gpx = (name, all) => `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Plan ciclista" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${E.esc(name)}</name></metadata>\n<trk><name>${E.esc(name)}</name><type>cycling</type><trkseg>\n${all.map(p => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}">${p[2] != null ? `<ele>${p[2].toFixed(1)}</ele>` : ''}</trkpt>`).join('\n')}\n</trkseg></trk>\n</gpx>\n`;
 const slug2 = t => (t || 'ruta').normalize('NFD').replace(/[^\w ]/g, '').trim().replace(/ +/g, '-').toLowerCase() || 'ruta';
 const routeData = () => { let segs = ed.segs; const n = segs.reduce((a, s) => a + s.length, 0); if (n > 4000) { const k = Math.ceil(n / 4000); segs = segs.map(s => s.filter((_, i) => i % k === 0 || i === s.length - 1)); } const all = segs.flat(), b = []; let c = 0; for (const s of segs) { c += s.length; b.push(c); } return { la: all.map(p => +p[0].toFixed(6)), lo: all.map(p => +p[1].toFixed(6)), el: all.map(p => p[2] == null ? null : Math.round(p[2] * 10) / 10), b }; };
@@ -349,6 +397,7 @@ V.rutas = s => {
   if (editing && ed) return `<div class="w"><section class="sec" style="padding-bottom:14px"><div class="row" style="justify-content:space-between"><button class="b s" data-a="rback">← Rutas</button><h1 style="font-size:30px">${ed.id ? 'Editar ruta' : 'Nueva ruta'}</h1></div>
   <div class="gf" style="margin-top:14px"><div><label for="rnm">Nombre</label><input id="rnm" maxlength="80" value="${esc(ed.name)}" placeholder="Por ejemplo, Navacerrada y Cotos"></div><div><label for="rkd">Tipo</label><select id="rkd">${opt({ road: 'Carretera', btt: 'BTT' }, ed.kind)}</select></div></div>
   <label class="ck" style="margin-top:12px"><input type="checkbox" id="rsn"${ed.snap ? ' checked' : ''}><span>Ajustar a ${ed.kind === 'btt' ? 'caminos y pistas' : 'carreteras'}. Si lo quitas, va en línea recta entre los puntos.</span></label></section></div>
+  <form id="rsf" class="w row" style="flex-wrap:nowrap;margin-bottom:10px"><label for="rsq" class="sr">Buscar un pueblo o lugar</label><input id="rsq" type="search" placeholder="Buscar un pueblo o lugar" autocomplete="off" enterkeyhint="search"><button class="b">Buscar</button></form><div id="rsr" class="w"></div>
   <div class="emw"><div id="emap" aria-label="Mapa para dibujar la ruta"></div><div class="etb w"><button class="b" id="rmode" data-a="rmode" aria-pressed="false">Dibujar</button><button class="b" id="rundo" data-a="rundo">Deshacer</button><button class="b" id="rclose" data-a="rclose">Volver a la salida</button><button class="b s" id="rclear" data-a="rclear">Borrar todo</button><button class="b s" data-a="rloc">Mi ubicación</button></div></div>
   <div class="w"><p class="mut" id="rhint" style="margin-top:10px">Toca el mapa para añadir puntos. Con «Dibujar» trazas con el dedo.</p><p id="rmsg" role="status" style="font-weight:600;min-height:1.5em"></p><div class="k" id="rst" style="margin:6px 0 14px"></div><div class="ch" id="rpf" hidden><svg role="img" aria-label="Perfil de altitud de la ruta"></svg></div><div id="rcl"></div>
   <div class="row" style="margin:20px 0"><button class="b p" id="rsave" data-a="rsave">Guardar ruta</button><button class="b" id="rgpx" data-a="rgpx">Descargar GPX</button>${ed.id ? '<button class="b s" data-a="rdel">Borrar ruta</button>' : ''}</div>
@@ -496,6 +545,7 @@ const A = {
   delrace: (v, b) => { if (b.dataset.sure) { const i = ui.edit; ui.edit = null; clear(DRAFT); put(i, null); } else { b.dataset.sure = 1; b.textContent = '¿Borrar del todo?'; } },
   start: () => { const g = i => +$('f-' + i).value, o = { ...prof(), ftp: g('ftp'), weight: g('weight'), hrMax: g('hrMax'), hrRest: g('hrRest'), planStart: E.monday($('f-planStart').value || E.add(today, 7)) }; if (!E.ready(o)) return toast('Faltan datos: FTP, peso, pulso máximo y en reposo.'); ui.date = today; ui.tab = 'hoy'; setP(o); scrollTo(0, 0); },
   bak: async () => { const o = { ...D }; if (cloud) for (const k of Object.keys(D).filter(x => x.startsWith('route-'))) try { o['rpt-' + k.slice(6)] = await call('docs/rpt-' + k.slice(6)); } catch (e) { /* sin puntos */ } saveFile('plan-ciclista-' + today + '.json', JSON.stringify(o)); },
+  rgo: v => { const x = ed.found && ed.found[+v]; if (x && emap) { emap.setView([x.la, x.lo], 13); $('rsr').innerHTML = ''; $('emap').scrollIntoView({ behavior: 'smooth', block: 'center' }); } },
   rnew: () => openEditor(null), ropen: v => openEditor(v),
   rback: () => A.tab('rutas'),
   rmode: () => setDraw(!ed.draw),
@@ -529,7 +579,12 @@ main.addEventListener('change', async e => {
   else if (i === 'ff') await load([...t.files]);
   else if (i === 'rest') { try { const o = JSON.parse(await t.files[0].text()), ks = Object.keys(o).filter(x => /^(profile|(race|ov|ck|log|ride|route|rpt|test|meta)-[\w-]+)$/.test(x) && o[x] && typeof o[x] === 'object'); if (!ks.length) throw 0; await restore(o, ks); } catch (x) { if (!x || !x.login) toast(x && x.message && !(x instanceof SyntaxError) ? 'No se ha completado: ' + x.message + ' Vuelve a intentarlo.' : 'Ese archivo no es una copia de esta app.'); } }
 });
-main.addEventListener('submit', async e => { e.preventDefault(); if (e.target.id === 'lf') { try { await call('login', 'POST', { password: $('lp').value }); main.innerHTML = '<div class="w sec"><p>Cargando tu plan…</p></div>'; await refresh(); pull(true); } catch (x) { if ($('le')) $('le').textContent = x.message; else login(x.message); } return; } if (e.target.id !== 'rf') return; const g = i => $(i).value.trim(), id = ui.edit || 'race-' + Date.now().toString(36); const o = { name: g('rn'), date: g('rd'), type: g('rt'), pri: g('rp'), dur: +g('rm') || 90, km: +g('rk') || null, up: +g('ru') || null }; ui.edit = null; clear(DRAFT); put(id, o); toast('Guardada. El plan ya la tiene en cuenta.'); });
+main.addEventListener('submit', async e => { e.preventDefault();
+  if (e.target.id === 'rsf') { const q = $('rsq').value.trim(), o = $('rsr'); if (q.length < 2 || !emap) return; o.textContent = 'Buscando…';
+    try { const l = cloud ? (await call('geo/buscar?q=' + encodeURIComponent(q))).r : (await (await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=5&accept-language=es&q=' + encodeURIComponent(q))).json()).map(x => ({ n: x.display_name, la: +x.lat, lo: +x.lon }));
+      o.innerHTML = l.length ? '<div class="row" style="margin-bottom:10px">' + l.map((x, i) => `<button class="b s" data-a="rgo" data-v="${i}" style="text-align:left;font-weight:500">${esc(x.n.split(',').slice(0, 3).join(','))}</button>`).join('') + '</div>' : '<p>No se ha encontrado ese lugar.</p>'; ed.found = l;
+    } catch (x) { o.textContent = 'No se ha podido buscar. Prueba en un rato.'; } return; }
+  if (e.target.id === 'lf') { try { await call('login', 'POST', { password: $('lp').value }); main.innerHTML = '<div class="w sec"><p>Cargando tu plan…</p></div>'; await refresh(); pull(true); } catch (x) { if ($('le')) $('le').textContent = x.message; else login(x.message); } return; } if (e.target.id !== 'rf') return; const g = i => $(i).value.trim(), id = ui.edit || 'race-' + Date.now().toString(36); const o = { name: g('rn'), date: g('rd'), type: g('rt'), pri: g('rp'), dur: +g('rm') || 90, km: +g('rk') || null, up: +g('ru') || null }; ui.edit = null; clear(DRAFT); put(id, o); toast('Guardada. El plan ya la tiene en cuenta.'); });
 /* copia de seguridad: en bloques, para que quepan años de salidas */
 const restore = async (o, ks) => {
   if (hold) return toast('Espera a que termine el historial.');
