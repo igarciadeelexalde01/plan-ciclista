@@ -5,7 +5,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 const DIAS_SESION = 90, MAX_DOC = 200_000;
-const DOC = /^(profile|(race|ov|ck|log|ride|test|meta)-[\w-]{1,60})$/, EV = /^plan-ciclista-\d{4}-\d{2}-\d{2}$/, FECHA = /^\d{4}-\d{2}-\d{2}$/;
+const DOC = /^(profile|(race|ov|ck|log|ride|trk|test|meta)-[\w-]{1,60})$/, EV = /^plan-ciclista-\d{4}-\d{2}-\d{2}$/, FECHA = /^\d{4}-\d{2}-\d{2}$/;
 const json = (o, status = 200, h = {}) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...h } });
 const enc = new TextEncoder();
 const hmac = async (clave, txt) => {
@@ -22,6 +22,7 @@ export class Datos extends DurableObject {
   todos() { return this.ctx.storage.sql.exec('SELECT id, data FROM docs').toArray(); }
   poner(id, data) { this.ctx.storage.sql.exec('INSERT INTO docs (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data', id, data); }
   ponerVarios(l) { this.ctx.storage.transactionSync(() => l.forEach(([id, data]) => this.poner(id, data))); }
+  uno(id) { const r = this.ctx.storage.sql.exec('SELECT data FROM docs WHERE id = ?', id).toArray()[0]; return r ? r.data : null; }
   borrar(id) { this.ctx.storage.sql.exec('DELETE FROM docs WHERE id = ?', id); }
   /* 8 intentos por IP cada 15 minutos. Se cuenta antes de comprobar la contraseña. */
   intento(ip) {
@@ -69,7 +70,7 @@ async function api(req, env, url) {
 
   if (ruta === '/api/docs' && m === 'GET') {
     /* los datos ya son JSON válido: se unen sin volver a interpretarlos, para gastar poca CPU */
-    const t = (await db.todos()).map(d => JSON.stringify(d.id) + ':' + d.data).join(',');
+    const t = (await db.todos()).filter(d => !d.id.startsWith('trk-')).map(d => JSON.stringify(d.id) + ':' + d.data).join(','); // las curvas se piden una a una
     return new Response(`{"docs":{${t}},"intervals":${!!env.INTERVALS_API_KEY}}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
   }
   if (ruta === '/api/docs' && m === 'POST') { // recuperar una copia, hasta 100 datos por petición
@@ -80,6 +81,7 @@ async function api(req, env, url) {
   const d = /^\/api\/docs\/([\w-]+)$/.exec(ruta);
   if (d) {
     if (!DOC.test(d[1])) return json({ error: 'Dato no válido.' }, 400);
+    if (m === 'GET') { const t = await db.uno(d[1]); return t ? new Response(t, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } }) : json({ error: 'No existe.' }, 404); }
     if (m === 'DELETE') { await db.borrar(d[1]); return json({ ok: true }); }
     if (m === 'PUT') {
       const t = await req.text(); let o = null; try { o = JSON.parse(t); } catch { /* no válido */ }
