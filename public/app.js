@@ -12,8 +12,10 @@ const TABS = [['hoy', 'Hoy'], ['plan', 'Plan'], ['forma', 'Forma'], ['carreras',
 let D = {}, col = null, localOnly = false, ready = false, cloud = null; // cloud: servidor propio en Cloudflare
 const LS = 'plan-ciclista', chain = {};
 const toast = t => { const e = $('toast'); e.textContent = t; e.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => e.hidden = true, 3800); };
+const trks = {}; // curvas ya leídas
 let edits = 0, hold = false; // hold: no repintar mientras entra el historial
 const put = (id, data) => { // data null = borrar
+  if (id.startsWith('ride-') && data && data.trk) { const { trk, ...rest } = data; trk.v = E.AV; data = rest; put('trk-' + id.slice(5), trk); trks[id.slice(5)] = trk; }
   edits++;
   if (data) D[id] = data; else delete D[id];
   if (localOnly) { try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { /* sin almacenamiento */ } }
@@ -104,7 +106,7 @@ const svg = (steps, fill) => { const T = E.len(steps); let t = 0; return `<svg v
 const W = (p, a) => Math.round(a * p.ftp / 5) * 5;
 const stepRow = (x, p) => `<td>${esc(x.n)}</td><td class="n">${E.dur(x.d)}</td><td class="n">${x.max && x.e ? 'a tope' : W(p, x.lo) + '–' + W(p, x.hi) + ' W'}</td>`;
 const steps = (a, p) => `<table><thead><tr><th>Bloque</th><th class="n">Tiempo</th><th class="n">Potencia</th></tr></thead><tbody>` + a.map(x => x.r ? `<tr><td colspan="3"><b>${x.r} veces:</b></td></tr>` + x.s.map(y => `<tr>${stepRow(y, p).replace('<td>', '<td style="padding-left:18px">')}</tr>`).join('') : `<tr>${stepRow(x, p)}</tr>`).join('') + '</tbody></table>';
-const rowRide = (r, del) => `<tr><td>${fd(r.date)}${r.date.slice(0, 4) !== today.slice(0, 4) ? ' ' + r.date.slice(0, 4) : ''}<br><span class="mut">${dec(r.km, 0)} km · ${r.up} m</span></td><td class="n">${hm(Math.round(r.sec / 60))}<br><span class="mut">carga ${r.tss}</span></td><td class="n">${r.np ? r.np + ' W' : '–'}<br><span class="mut">${r.hr ? r.hr + ' ppm' : ''}</span></td>${del ? `<td class="n"><button class="b s" data-a="delride" data-v="${esc(r.id)}" aria-label="Borrar salida del ${fd(r.date)}">Borrar</button></td>` : ''}</tr>`;
+const rowRide = (r, del) => `<tr><td>${fd(r.date)}${r.date.slice(0, 4) !== today.slice(0, 4) ? ' ' + r.date.slice(0, 4) : ''}<br><span class="mut">${dec(r.km, 0)} km · ${r.up} m</span></td><td class="n">${hm(Math.round(r.sec / 60))}<br><span class="mut">carga ${r.tss}</span></td><td class="n">${r.np ? r.np + ' W' : '–'}<br><span class="mut">${r.hr ? r.hr + ' ppm' : ''}</span></td><td class="n"><button class="b s" data-a="ride" data-v="${esc(r.id)}" aria-label="Analizar la salida del ${fd(r.date)}">Analizar</button></td></tr>`;
 const det = (id, t, h) => `<details id="${id}"${ui.open[id] ? ' open' : ''}><summary>${t}</summary>${h}</details>`;
 
 const V = {};
@@ -177,6 +179,64 @@ V.perfil = s => {
   <section class="sec">${det('con', 'Cómo conectar tus dispositivos', `${cloud && cloud.intervals ? '<p><b>Intervals.</b> Conectado. Tus salidas entran solas y la semana se envía desde Plan.</p>' : '<p><b>Con el programa Sincronizar, en el ordenador.</b> En Plan, pulsa «Semana para Intervals» y abre el programa: pone la semana en tu calendario de Intervals y baja tus salidas.</p>'}<p><b>Edge 1030.</b> En Intervals, Ajustes, Conexiones, Garmin: marca «Upload planned workouts». Los próximos 7 días del calendario llegan al 1030.</p><p><b>BiNavi Air.</b> Tus salidas ya entran en Intervals. Para mandar sesiones hace falta la herramienta gratuita «Intervals.icu Sync Tools», que no es oficial, o copiarlas a mano en la app de iGPSPORT.</p><p><b>MyWhoosh.</b> Descarga el .zip y usa el archivo .ZWO.</p><p><b>Salidas hechas.</b> Se suben desde la pestaña Forma.</p>`)}${cloud ? '<p><button class="b s" data-a="logout">Cerrar sesión</button></p>' : ''}${det('bak', 'Copia de seguridad', `<p>Guarda todos tus datos en un archivo o recupéralos. Sirve para pasar de una instalación de la app a otra.</p><div class="row"><button class="b" data-a="bak">Descargar copia</button><label class="b" for="rest" style="display:inline-flex;align-items:center;cursor:pointer">Recuperar copia</label><input type="file" id="rest" style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0"></div>`)}<p class="mut" style="margin-top:14px">Esta app orienta tu entrenamiento, no sustituye a tu médico ni a tu fisio. Con 35 años o más, una prueba de esfuerzo antes de competir es buena idea.</p></section></div>`;
 };
 
+/* ---------- análisis de una salida ---------- */
+const getTrk = async id => {
+  const k = id.slice(5); if (trks[k] !== undefined) return;
+  if (D['trk-' + k]) { trks[k] = D['trk-' + k]; return; }
+  if (!cloud) { trks[k] = null; return; }
+  trks[k] = 'cargando';
+  try { trks[k] = await call('docs/trk-' + k); } catch (e) { trks[k] = null; }
+  if (ui.tab === 'salida' && ui.ride === id) draw();
+};
+const mmss = s => s >= 3600 ? Math.floor(s / 3600) + ' h ' + String(Math.floor(s % 3600 / 60)).padStart(2, '0') : Math.round(s / 60) + ' min';
+const zbars = (z, names, unit) => { const t = z.reduce((a, x) => a + x, 0) || 1; return `<div class="zb">${z.map((x, i) => `<div class="zr"><span><b>${names[i][0]}</b> ${names[i][1]}<br><span class="mut">${unit[i]}</span></span><span class="zt"><i style="width:${(x / t * 100).toFixed(1)}%;opacity:${(.3 + .7 * i / (z.length - 1)).toFixed(2)}"></i></span><span class="n">${x >= 60 ? mmss(x) : x ? '<1 min' : '–'}<br><span class="mut">${Math.round(x / t * 100)} %</span></span></div>`).join('')}</div>`; };
+V.salida = s => {
+  const r = D[ui.ride]; if (!r) { ui.tab = 'forma'; return V.forma(s); }
+  const p = s.p, q = E.day(s, r.date, false), rv = E.review(r, q, s.rides, p), k = r.ftp || p.ftp, IF = r.np ? r.np / k : null, tk = trks[ui.ride.slice(5)];
+  const old = r.v !== E.AV, LB = { bien: 'Bien', ojo: 'Ojo', dato: 'Dato' };
+  const fig = [[mmss(r.sec), 'tiempo'], [dec(r.km, 1) + ' km', 'distancia'], [(r.up || 0) + ' m', 'desnivel'], r.np && [r.np + ' W', 'normalizada'], r.avg && [r.avg + ' W', 'media'], IF && [dec(IF, 2), 'IF'], [r.tss, 'carga (TSS)'], r.kj && [r.kj + ' kJ', 'trabajo'], r.hr && [r.hr + ' ppm', 'pulso medio'], r.cad && [r.cad + ' rpm', 'cadencia']].filter(Boolean);
+  const bests = [['b15', '15 s'], ['b60', '1 min'], ['b300', '5 min'], ['b1200', '20 min'], ['b3600', '60 min']].filter(([x]) => r[x]);
+  const p90 = x => Math.max(0, ...s.rides.filter(y => y.date < r.date && y.date >= E.add(r.date, -90)).map(y => y[x] || 0));
+  return `<div class="w"><section class="sec"><button class="b s" data-a="back">← Volver</button>
+  <h1 style="font-size:clamp(32px,6vw,50px);margin:16px 0 6px">Salida del ${fd(r.date, 1).toLowerCase()}${r.date.slice(0, 4) !== today.slice(0, 4) ? ' de ' + r.date.slice(0, 4) : ''}</h1>
+  <p class="mut">${q.race ? 'Carrera: ' + esc(q.race.name) : 'Plan del día: ' + esc(q.ses.title)}${r.ftp ? ` · Calculada con FTP ${r.ftp} W` : ''}</p>
+  <div class="k" style="margin:14px 0 6px">${fig.map(f => `<div><span class="big" style="font-size:26px">${f[0]}</span>${f[1]}</div>`).join('')}</div></section>
+  <section class="sec"><h2>Qué dice esta salida</h2>${old ? `<div class="note"><p>${r.iid ? 'Esta salida se analizó con una versión anterior. Pulsa «Buscar ahora» o vuelve a traer el historial en Forma para el análisis completo.' : 'Esta salida se analizó con una versión anterior. Vuelve a subir su .FIT en Forma para el análisis completo.'}</p></div>` : ''}<div class="rv">${rv.map(([t, x]) => `<p><b class="${t}">${LB[t]}</b><span>${esc(x)}</span></p>`).join('')}</div></section>
+  ${tk && tk.p || tk && tk.h ? `<section class="sec" style="position:relative"><h2>Cómo fue</h2>${tk.p ? `<p class="lg mut"><span><i style="background:var(--c1)"></i>Potencia, W</span></p><div class="ch" id="cp"><svg role="img" aria-label="Potencia a lo largo de la salida"></svg></div>` : ''}${tk.h ? `<p class="lg mut" style="margin-top:12px"><span><i style="background:var(--c2)"></i>Pulso, ppm</span></p><div class="ch" id="chr"><svg role="img" aria-label="Pulso a lo largo de la salida"></svg></div>` : ''}<div class="tip" id="tip2" hidden></div></section>` : tk === 'cargando' ? '<section class="sec"><p class="mut">Cargando la curva…</p></section>' : ''}
+  <section class="sec g2">${r.zp ? `<div><h2>Tiempo en zonas de potencia</h2>${zbars(r.zp, E.ZP, E.ZP.map(z => z[3] ? (z[2] ? Math.round(z[2] * k) + '–' : '<') + Math.round(z[3] * k) + ' W' : '>' + Math.round(1.5 * k) + ' W'))}<p class="mut">Sin pedalear: ${r.coast} % del tiempo.</p></div>` : ''}${r.zh ? `<div><h2>Tiempo en zonas de pulso</h2>${zbars(r.zh, E.ZH, E.hrZones(p).map(z => z[2] + '–' + z[3] + ' ppm'))}</div>` : ''}</section>
+  ${bests.length ? `<section class="sec"><h2>Mejores potencias</h2><table><thead><tr><th>Duración</th><th class="n">Vatios</th><th class="n">W/kg</th><th class="n">Mejor en 90 días</th></tr></thead><tbody>${bests.map(([x, n]) => { const b = p90(x); return `<tr><td>${n}</td><td class="n">${r[x]}</td><td class="n">${dec(r[x] / p.weight, 2)}</td><td class="n">${r[x] > b && b ? '<b>Nueva marca</b>' : b ? b + ' W' : '–'}</td></tr>`; }).join('')}</tbody></table>${r.sn ? `<p style="margin-top:12px">Arreones detectados: <b>${r.sn}</b>${r.sw ? `. Potencia media los 2 min 30 s siguientes: <b>${r.sw} W</b>, aguante ${r.sk} %` : ''}.</p>` : ''}</section>` : ''}
+  <section class="sec"><button class="b s" data-a="delride" data-v="${esc(ui.ride)}">Borrar esta salida</button></section></div>`;
+};
+let tpts = [];
+const rideChart = () => {
+  const tk = trks[(ui.ride || '').slice(5)]; tpts = [];
+  if (!tk || typeof tk !== 'object') return;
+  for (const [id, a, col, lab] of [['cp', tk.p, 'var(--c1)', 'W'], ['chr', tk.h, 'var(--c2)', 'ppm']]) {
+    const el = $(id); if (!el || !a) continue; const svg = el.querySelector('svg'), w = svg.clientWidth, h = 170, L = 40, R = 10, T = 8, B = 22, n = a.length;
+    const lo = lab === 'ppm' ? Math.max(0, Math.floor((Math.min(...a.filter(x => x > 0)) - 10) / 20) * 20) : 0, hi = Math.ceil(Math.max(...a, 1) / (lab === 'W' ? 100 : 20)) * (lab === 'W' ? 100 : 20), X = i => L + i / Math.max(1, n - 1) * (w - L - R), Y = v => T + (1 - (Math.max(lo, v) - lo) / (hi - lo || 1)) * (h - T - B);
+    let g = '', st = lab === 'W' ? (hi > 600 ? 200 : 100) : 20;
+    for (let v = lo; v <= hi; v += st) g += `<line x1="${L}" x2="${w - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
+    const tot = n * tk.bin, stp = [600, 900, 1800, 3600, 7200].find(x => tot / x <= 6) || 7200;
+    for (let t = stp; t < tot && X(t / tk.bin) < w - R - 28; t += stp) g += `<text x="${X(t / tk.bin)}" y="${h - 5}" text-anchor="middle">${mmss(t).replace(' min', "'")}</text>`;
+    if (lab === 'W' && S.p.ftp) g += `<line x1="${L}" x2="${w - R}" y1="${Y(S.p.ftp)}" y2="${Y(S.p.ftp)}" stroke="var(--ink)" stroke-dasharray="4 4"/><text x="${w - R}" y="${Y(S.p.ftp) - 4}" text-anchor="end" fill="var(--ink)">FTP</text>`;
+    const d = a.map((v, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1)).join('');
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.style.height = h + 'px';
+    svg.innerHTML = `<g font-size="13" fill="var(--mut)">${g}</g>${lab === 'W' ? `<path d="${d}L${X(n - 1)} ${Y(lo)}L${X(0)} ${Y(lo)}Z" fill="${col}" opacity=".18"/>` : ''}<path d="${d}" fill="none" stroke="${col}" stroke-width="${lab === 'W' ? 1.5 : 2}"/><line class="cx" y1="${T}" y2="${h - B}" stroke="var(--ink)" visibility="hidden"/>`;
+    tpts.push({ el, X, L, R, w, n });
+  }
+};
+const rideHover = e => {
+  const t = $('tip2'); if (!t) return; const c = e.target.closest && e.target.closest('#cp,#chr'), tk = trks[(ui.ride || '').slice(5)];
+  if (!c || !tpts.length) { t.hidden = true; document.querySelectorAll('.cx').forEach(x => x.setAttribute('visibility', 'hidden')); return; }
+  const P0 = tpts[0], rc = c.getBoundingClientRect(), i = Math.max(0, Math.min(P0.n - 1, Math.round((e.clientX - rc.left - P0.L) / (P0.w - P0.L - P0.R) * (P0.n - 1))));
+  t.textContent = `${mmss(i * tk.bin)}${tk.p ? ' · ' + tk.p[i] + ' W' : ''}${tk.h ? ' · ' + tk.h[i] + ' ppm' : ''}`; t.hidden = false;
+  const sec = t.parentElement.getBoundingClientRect(); t.style.top = (rc.top - sec.top - 4) + 'px';
+  t.style.left = Math.max(0, Math.min(rc.left - sec.left + P0.X(i) - t.offsetWidth / 2, sec.width - t.offsetWidth)) + 'px';
+  for (const q of tpts) { const x = q.el.querySelector('.cx'); x.setAttribute('x1', q.X(i)); x.setAttribute('x2', q.X(i)); x.setAttribute('visibility', 'visible'); }
+};
+addEventListener('pointermove', rideHover); addEventListener('pointerdown', rideHover);
+const ro2 = new ResizeObserver(() => rideChart());
+
 /* ---------- gráfica de forma ---------- */
 let pts = null;
 const chart = () => {
@@ -198,11 +258,12 @@ let S = null, late = false;
 const draw = () => {
   if (!ready) return; S = state(); if (!E.ready(S.p)) ui.tab = 'perfil';
   const f = document.activeElement, id = f && main.contains(f) ? f.id : '';
-  document.querySelector('nav').innerHTML = '<b>Plan ciclista</b>' + TABS.map(t => `<button data-a="tab" data-v="${t[0]}"${ui.tab === t[0] ? ' aria-current="page"' : ''}>${t[1]}</button>`).join('');
+  document.querySelector('nav').innerHTML = '<b>Plan ciclista</b>' + TABS.map(t => `<button data-a="tab" data-v="${t[0]}"${ui.tab === t[0] || (ui.tab === 'salida' && t[0] === (ui.back || 'forma')) ? ' aria-current="page"' : ''}>${t[1]}</button>`).join('');
   main.innerHTML = V[ui.tab](S);
   for (const k in ui.draft) if ($(k)) $(k).value = ui.draft[k];
   if (id && $(id)) $(id).focus({ preventScroll: true });
   if ($('ch')) { ro.disconnect(); ro.observe($('ch')); chart(); }
+  ro2.disconnect(); if ($('cp') || $('chr')) { ro2.observe($('cp') || $('chr')); rideChart(); }
 };
 const go = (t, top = true) => { ui.tab = t; draw(); if (top) scrollTo(0, 0); };
 const setP = o => { const was = E.ready(prof()); put('profile', { ...prof(), ...o }); if (!was && E.ready(prof())) { toast('Plan creado. Míralo en Hoy.'); pull(true); } };
@@ -243,7 +304,9 @@ const A = {
   excl: v => { setP({ excl: [...S.p.excl, v] }); toast('Quitado. Puedes recuperarlo en Perfil.'); }, incl: v => setP({ excl: S.p.excl.filter(x => x !== v) }),
   ftp: (v, b) => { setP({ ftp: +v, ftpOld: b.dataset.k !== 'alta', ftpDate: today }); toast('FTP actualizado. Las sesiones ya usan el nuevo valor.'); },
   test: () => { const a = +$('t5').value, b = +$('t20').value; if (!(b >= 80 && b <= 600)) return toast('Escribe los vatios de los 20 minutos.'); const f = Math.round(b * .95); clear(['t5', 't20']); put('test-' + today, { date: today, b5: a || null, b20: b, ftp: f }); setP({ ftp: f, ftpOld: false, ftpDate: today }); toast(`FTP nuevo: ${f} W.`); },
-  delride: (v, b) => { if (b.dataset.sure) put(v, null); else { b.dataset.sure = 1; b.textContent = '¿Seguro?'; } },
+  delride: (v, b) => { if (b.dataset.sure) { put('trk-' + v.slice(5), null); put(v, null); ui.tab = 'forma'; draw(); } else { b.dataset.sure = 1; b.textContent = '¿Seguro? Pulsa otra vez'; } },
+  ride: v => { ui.ride = v; ui.back = ui.tab; go('salida'); getTrk(v); },
+  back: () => go(ui.back || 'forma'),
   edit: v => { clear(DRAFT); ui.edit = v; draw(); $('rf').scrollIntoView({ behavior: 'smooth', block: 'center' }); }, cancel: () => { clear(DRAFT); ui.edit = null; draw(); },
   delrace: (v, b) => { if (b.dataset.sure) { const i = ui.edit; ui.edit = null; clear(DRAFT); put(i, null); } else { b.dataset.sure = 1; b.textContent = '¿Borrar del todo?'; } },
   start: () => { const g = i => +$('f-' + i).value, o = { ...prof(), ftp: g('ftp'), weight: g('weight'), hrMax: g('hrMax'), hrRest: g('hrRest'), planStart: E.monday($('f-planStart').value || E.add(today, 7)) }; if (!E.ready(o)) return toast('Faltan datos: FTP, peso, pulso máximo y en reposo.'); ui.date = today; ui.tab = 'hoy'; setP(o); scrollTo(0, 0); },
@@ -324,6 +387,6 @@ main.addEventListener('focusout', () => setTimeout(() => { if (late && !main.con
 document.addEventListener('visibilitychange', () => { const t = E.local(); if (!document.hidden && t !== today) { if (ui.date === today) ui.date = t; today = t; draw(); } if (!document.hidden && cloud && ready) Promise.all(Object.values(chain)).then(refresh).then(() => pull(true)).catch(() => {}); });
 const hot = window.claude && window.claude.hot;
 if (hot && hot.snapshot) hot.snapshot(() => ({ ui }));
-if (E.V !== 3) main.innerHTML = '<div class="w sec"><h2>Falta un archivo por actualizar</h2><p>app.js y engine.js son de versiones distintas. Sube los dos a la carpeta public de GitHub, espera un par de minutos y recarga. Tus datos están a salvo.</p></div>';
+if (E.V !== 4) main.innerHTML = '<div class="w sec"><h2>Falta un archivo por actualizar</h2><p>app.js y engine.js son de versiones distintas. Sube los dos a la carpeta public de GitHub, espera un par de minutos y recarga. Tus datos están a salvo.</p></div>';
 else if (hot && hot.ready) hot.ready(boot); else boot(hot && hot.data);
 }

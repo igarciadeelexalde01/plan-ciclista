@@ -1,7 +1,7 @@
 /* Motor del plan: fechas, zonas, sesiones, ajustes, carga, archivos FIT/ZWO. Sin acceso a la pantalla. */
 (function (root) {
 'use strict';
-const E = { V: 3 }; // app.js comprueba esta versión
+const E = { V: 4 }; // app.js comprueba esta versión
 /* ---------- fechas (cadenas AAAA-MM-DD) ---------- */
 const p2 = n => String(n).padStart(2, '0');
 E.local = (d = new Date()) => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
@@ -287,7 +287,7 @@ const best = (a, n) => { if (a.length < n) return null; let s = 0, m = 0; for (l
 E.best = best;
 /* pulso medio durante los mejores n segundos de potencia */
 const bestHr = (a, h, n) => { if (a.length < n) return null; let s = 0, m = -1, e = 0; for (let i = 0; i < a.length; i++) { s += a[i]; if (i >= n) s -= a[i - n]; if (i >= n - 1 && s > m) { m = s; e = i; } } const w = h.slice(e - n + 1, e + 1).filter(x => x > 0); return w.length > n * .8 ? Math.round(w.reduce((x, y) => x + y, 0) / w.length) : null; };
-E.AV = 2; // versión del análisis: las salidas con otra se vuelven a analizar
+E.AV = 3; // versión del análisis: las salidas con otra se vuelven a analizar
 /* FTP estimado con las salidas recientes. Suelo: 95 % de los mejores 20 min, o la mejor hora.
    El pulso dice si fue un esfuerzo a tope; si no lo fue, se calcula cuánto faltaba. */
 E.ftpEst = (rides, p, today) => {
@@ -304,12 +304,12 @@ E.ftpEst = (rides, p, today) => {
   return null;
 };
 E.analyse = ({ rec, ses }, p) => {
-  const t0 = (ses[0] && ses[0][2]) || rec[0][253], P = [], H = []; let any = false, prev = null, dist = 0, up = 0, ref = null;
+  const t0 = (ses[0] && ses[0][2]) || rec[0][253], P = [], H = [], C = []; let any = false, prev = null, dist = 0, up = 0, ref = null;
   for (const r of rec) {
     const t = r[253]; if (t == null) continue;
     let gap = prev == null ? 1 : t - prev; if (gap <= 0) continue; if (gap > 6) gap = 1; prev = t;
     if (r[7] != null) any = true;
-    for (let k = 0; k < gap; k++) { P.push(r[7] || 0); H.push(r[3] || 0); }
+    for (let k = 0; k < gap; k++) { P.push(r[7] || 0); H.push(r[3] || 0); C.push(r[4] || 0); }
     if (r[5] != null) dist = Math.max(dist, r[5] / 100);
     const al = r[78] != null ? r[78] / 5 - 500 : r[2] != null ? r[2] / 5 - 500 : null;
     if (al != null) { if (ref == null || al < ref - 2) ref = al; else if (al > ref + 2) { up += al - ref; ref = al; } }
@@ -321,6 +321,21 @@ E.analyse = ({ rec, ses }, p) => {
     if (P.length > 9000) { o.f300 = best(P.slice(-3600), 300); }
   } else if (hr) { const th = p.hrRest + .85 * (p.hrMax - p.hrRest), f = Math.max(0, (hr - p.hrRest) / (th - p.hrRest)); o.tss = Math.round(sec / 3600 * f * f * 100); }
   else o.tss = Math.round(sec / 3600 * 45);
+  /* zonas, deriva, curva resumida */
+  const zt = (a, lim) => { const z = lim.map(() => 0); for (const x of a) { if (!(x > 0)) continue; let i = 0; while (i < lim.length - 1 && x > lim[i]) i++; z[i]++; } return z; };
+  if (any) {
+    o.zp = zt(P, E.ZP.map(z => (z[3] || 99) * p.ftp));
+    o.kj = Math.round(P.reduce((a, x) => a + x, 0) / 1000);
+    const mv = P.filter(x => x > 0).length; o.coast = Math.round((1 - mv / P.length) * 100);
+    if (hs.length > P.length * .7 && P.length >= 3600 && E.np(P) / (P.reduce((x, y) => x + y, 0) / P.length) <= 1.1) { // solo en salidas constantes // deriva: potencia/pulso, 1.ª mitad frente a 2.ª (sin los 10 primeros minutos)
+      const i0 = Math.min(600, Math.floor(P.length / 6)), h = Math.floor((P.length - i0) / 2), q = (a, b) => { let s = 0, t = 0; for (let i = a; i < b; i++) if (P[i] > 0 && H[i] > 0) { s += P[i]; t += H[i]; } return t ? s / t : 0; };
+      const r1 = q(i0, i0 + h), r2 = q(i0 + h, P.length); if (r1 && r2) o.dec = Math.round((r1 - r2) / r1 * 1000) / 10;
+    }
+  }
+  if (hs.length) o.zh = zt(H, E.hrZones(p).map((z, i, a) => i === a.length - 1 ? 999 : z[3]));
+  const cs = C.filter(x => x > 0); if (cs.length > C.length * .3) o.cad = Math.round(cs.reduce((a, x) => a + x, 0) / cs.length);
+  const bin = Math.max(5, Math.ceil(P.length / 400)), avgB = a => { const out = []; for (let i = 0; i < a.length; i += bin) { const w = a.slice(i, i + bin), f = w.filter(x => x > 0); out.push(f.length ? Math.round(w.reduce((x, y) => x + y, 0) / (a === H ? f.length : w.length)) : 0); } return out; };
+  o.trk = { bin, p: any ? avgB(P) : null, h: hs.length ? avgB(H) : null };
   return o;
 };
 /* arreón: 8 s o más por encima del 140 % del FTP; después, media de los 2 min 30 s siguientes */
@@ -334,6 +349,45 @@ E.surges = (P, ftp) => {
   if (v.length < 4) return { sn: v.length };
   const m = a => a.reduce((x, y) => x + y, 0) / a.length, h = Math.floor(v.length / 2);
   return { sn: v.length, sw: Math.round(m(v)), sk: Math.round(m(v.slice(-h)) / m(v.slice(0, h)) * 100) };
+};
+/* análisis de una salida: frases con su tipo (bien, ojo, dato) */
+E.KZ = { umbral: [3, 'Z4'], overunder: [3, 'Z4'], vo2: [4, 'Z5'], t3015: [4, 'Z5'], test: [3, 'Z4'], largafin: [2, 'Z3'] };
+E.review = (r, q, rides, p) => {
+  const out = [], add = (k, t) => out.push([k, t]), m = Math.round(r.sec / 60), IF = r.np && r.ftp ? r.np / r.ftp : null, ses = q && q.ses;
+  /* frente al plan */
+  if (ses) {
+    if (q.race) add('dato', `Día de carrera: ${q.race.name}.`);
+    else if (!ses.min) add('ojo', 'Era día de descanso. Si te notas cargado, recupéralo otro día de la semana.');
+    else {
+      const dm = Math.round((m - ses.min) / ses.min * 100);
+      add(Math.abs(dm) <= 15 ? 'bien' : 'dato', `Plan: ${ses.title}, ${ses.min} min y carga ${ses.tss}. Hecho: ${m} min y carga ${r.tss}${Math.abs(dm) > 15 ? ` (${dm > 0 ? '+' : ''}${dm} % de tiempo)` : ''}.`);
+      const z = E.KZ[ses.kind];
+      if (z && r.zp) { const tgt = E.flat(ses.steps).filter(x => x.i === 'a' && !x.max && x.lo >= .76).reduce((a, x) => a + x.d, 0), got = r.zp.slice(z[0]).reduce((a, x) => a + x, 0);
+        if (tgt) add(got >= tgt * .7 ? 'bien' : 'ojo', got >= tgt * .7 ? `Objetivo cumplido: ${Math.round(got / 60)} min en ${z[1]} o más, de ${Math.round(tgt / 60)} previstos.` : `Te quedaste corto de intensidad: ${Math.round(got / 60)} min en ${z[1]} o más, de ${Math.round(tgt / 60)} previstos. Si fue por cansancio, no lo fuerces el próximo día.`); }
+      if (ses.kind === 'arreones' && r.sn != null) add(r.sn >= 8 ? 'bien' : 'ojo', r.sn >= 8 ? `Detectados ${r.sn} arreones, como pedía la sesión.` : `Solo se detectan ${r.sn} arreones: la sesión pedía más. Cada uno, por encima de ${Math.round(r.ftp * 1.4)} W.`);
+      if (!ses.hard && IF) { const hi = r.zp ? r.zp.slice(3).reduce((a, x) => a + x, 0) : 0; if (IF > .8 || hi > 900) add('ojo', `Para un día suave has ido fuerte: IF ${IF.toFixed(2).replace('.', ',')} y ${Math.round(hi / 60)} min por encima de Z3. Así llegas peor a la próxima sesión dura.`); else add('bien', 'Intensidad controlada, como tocaba.'); }
+    }
+  }
+  /* intensidad y forma de rodar */
+  if (IF) {
+    const t = IF < .6 ? 'recuperación' : IF < .75 ? 'fondo' : IF < .85 ? 'tempo' : IF < .95 ? 'cerca del umbral' : 'carrera o test';
+    add('dato', `Intensidad global (IF) ${IF.toFixed(2).replace('.', ',')}: salida de ${t}.`);
+    const vi = r.avg ? r.np / r.avg : 0;
+    if (vi) add('dato', vi > 1.2 ? `Muy irregular (VI ${vi.toFixed(2).replace('.', ',')}): muchos cambios de ritmo, típico de BTT o grupeta.` : vi < 1.06 ? `Muy constante (VI ${vi.toFixed(2).replace('.', ',')}).` : `Ritmo con cambios moderados (VI ${vi.toFixed(2).replace('.', ',')}).`);
+  }
+  if (r.dec != null) add(r.dec < 5 ? 'bien' : r.dec < 10 ? 'dato' : 'ojo', r.dec < 5 ? `Deriva cardiaca del ${String(r.dec).replace('.', ',')} %: el pulso aguantó estable. Buena base aeróbica para esta duración.` : r.dec < 10 ? `Deriva cardiaca del ${String(r.dec).replace('.', ',')} %: aceptable. Por debajo del 5 % indicaría fondo sólido.` : `Deriva cardiaca del ${String(r.dec).replace('.', ',')} %: el pulso subió mucho para la misma potencia. Suele ser falta de fondo, calor, poca hidratación o ir cargado.`);
+  /* arreones */
+  if (r.sk) add(r.sk >= 95 ? 'bien' : r.sk >= 88 ? 'dato' : 'ojo', r.sk >= 95 ? `Tras los arreones aguantas: mantienes el ${r.sk} % de potencia al final frente al principio.` : r.sk >= 88 ? `Tras los arreones bajas algo: ${r.sk} % al final frente al principio.` : `Te hundes tras los arreones: solo ${r.sk} % al final. Es justo lo que entrena «Aguantar tras el arreón».`);
+  /* marcas */
+  const prev = rides.filter(x => x.date < r.date && x.date >= E.add(r.date, -90)), K = [['b15', '15 s'], ['b60', '1 min'], ['b300', '5 min'], ['b1200', '20 min'], ['b3600', '60 min']];
+  const pr = K.filter(([k]) => r[k] && prev.length >= 3 && r[k] > Math.max(0, ...prev.map(x => x[k] || 0)));
+  if (pr.length) add('bien', `Mejor marca de los últimos 90 días en ${pr.map(x => x[1]).join(', ')}.`);
+  if (r.b1200 && r.ftp && r.b1200 * .95 > r.ftp + 3) add('bien', `Tus 20 minutos (${r.b1200} W) apuntan a un FTP de unos ${Math.round(r.b1200 * .95)} W. Mira la estimación en Forma.`);
+  /* recuperación */
+  if (r.tss >= 200 || (r.tss >= 140 && IF >= .85)) add('ojo', 'Carga alta: los próximos 1 o 2 días, suave. Come e hidrátate bien hoy.');
+  if (r.cad) add(r.cad < 78 ? 'ojo' : 'dato', r.cad < 78 ? `Cadencia media ${r.cad} rpm: baja. Con tu espalda, mejor por encima de 80 en los tramos de fuerza.` : `Cadencia media ${r.cad} rpm.`);
+  if (!r.power) add('dato', 'Salida sin potencia: el análisis se basa en el pulso.');
+  return out;
 };
 root.Engine = E;
 if (typeof module !== 'undefined') module.exports = E;
