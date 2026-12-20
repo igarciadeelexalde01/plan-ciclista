@@ -180,6 +180,62 @@ V.perfil = s => {
 };
 
 /* ---------- análisis de una salida ---------- */
+const GR = [[3, 'hasta 3 %'], [6, '3 a 6 %'], [9, '6 a 9 %'], [12, '9 a 12 %'], [99, 'más de 12 %']], gi = g => GR.findIndex(x => g < x[0]), GO = [.25, .45, .65, .82, 1];
+const climbSec = (r, tk, s) => {
+  const cl = r.climbs || []; if (!cl.length) return r.v === E.AV && tk && tk.el ? '<section class="sec"><h2>Subidas</h2><p>Ninguna de más de 1 km al 5 % de media.</p></section>' : '';
+  const prev = c => s.rides.filter(x => x.date !== r.date || x.start !== r.start).flatMap(x => (x.climbs || []).filter(d => E.same(c, d)).map(d => ({ ...d, date: x.date }))).sort((a, b) => a.t - b.t);
+  return `<section class="sec"><h2>Subidas</h2><p class="lg mut">Pendiente de cada tramo: ${GR.map((g, i) => `<span><i style="background:var(--c1);opacity:${GO[i]};height:12px;width:14px"></i>${g[1]}</span>`).join('')}</p>${cl.map((c, i) => { const pv = prev(c), b = pv[0];
+    return `<div class="cl" id="cl${i}"><h3>${i + 1}. Del km ${dec(c.k0)} al ${dec(c.k1)}</h3><div class="k" style="margin:8px 0">${[[dec(c.len / 1000, 1) + ' km', 'longitud'], ['+' + c.gain + ' m', 'desnivel'], [dec(c.g) + ' %', 'media'], [dec(c.gm) + ' %', 'máx. en 200 m'], [E.dur(c.t).replace('m', ' min ').replace('s', ' s'), 'tiempo'], c.w && [c.w + ' W', dec(c.w / s.p.weight, 2) + ' W/kg'], [c.vam + ' m/h', 'VAM'], c.hr && [c.hr + ' ppm', 'pulso medio']].filter(Boolean).map(f => `<div><span class="big" style="font-size:22px">${f[0]}</span>${f[1]}</div>`).join('')}</div>
+    <div class="ch cpf" data-i="${i}"><svg role="img" aria-label="Perfil de la subida ${i + 1}"></svg></div>
+    ${c.w && c.ftp !== 0 ? `<p>${Math.round(c.w / (r.ftp || s.p.ftp) * 100)} % de tu FTP${c.w1 && c.w2 ? `. Primera mitad ${c.w1} W, segunda ${c.w2} W` : ''}.</p>` : ''}
+    ${pv.length ? `<p>La has subido ${pv.length + 1} veces. ${c.t <= b.t ? '<b>Este es tu mejor tiempo.</b>' : `Tu mejor: ${E.dur(b.t).replace('m', ' min ').replace('s', ' s')} el ${fd(b.date)} ${b.date.slice(0, 4)}${b.w ? `, a ${b.w} W` : ''}.`}</p>` : ''}</div>`; }).join('')}</section>`;
+};
+let lmap = null;
+const leaflet = () => window.L ? Promise.resolve() : (leaflet.p = leaflet.p || new Promise((ok, ko) => { const c = document.createElement('link'); c.rel = 'stylesheet'; c.href = 'vendor/leaflet/leaflet.css'; document.head.append(c); const x = document.createElement('script'); x.src = 'vendor/leaflet/leaflet.js'; x.onload = ok; x.onerror = () => { leaflet.p = null; ko(); }; document.head.append(x); }));
+const cssColor = v => { const e = document.createElement('i'); e.style.color = `var(${v})`; document.body.append(e); const c = getComputedStyle(e).color; e.remove(); return c; };
+const rideMap = async () => {
+  const el = $('map'), r = D[ui.ride], tk = trks[(ui.ride || '').slice(5)]; if (!el || !tk || !tk.rt) return;
+  try { await leaflet(); } catch (e) { el.textContent = 'No se ha podido cargar el mapa.'; return; }
+  if (!document.body.contains(el)) return;
+  const L = window.L, rt = tk.rt, ll = rt.la.map((x, i) => [x, rt.lo[i]]);
+  lmap = L.map(el, { scrollWheelZoom: false });
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(lmap);
+  const line = L.polyline(ll, { color: cssColor('--c2'), weight: 4, opacity: .9 }).addTo(lmap), red = cssColor('--c1');
+  (r.climbs || []).forEach((c, i) => { const seg = ll.filter((_, k) => rt.t[k] >= c.t0 && rt.t[k] <= c.t1); if (seg.length < 2) return; L.polyline(seg, { color: red, weight: 6 }).addTo(lmap); L.marker(seg[0], { icon: L.divIcon({ className: 'cn', html: String(i + 1), iconSize: [26, 26] }), title: 'Subida ' + (i + 1) }).addTo(lmap).on('click', () => $('cl' + i).scrollIntoView({ behavior: 'smooth' })); });
+  L.circleMarker(ll[0], { radius: 6, color: '#fff', weight: 2, fillColor: '#1d7a3a', fillOpacity: 1 }).bindTooltip('Salida').addTo(lmap);
+  L.circleMarker(ll[ll.length - 1], { radius: 6, color: '#fff', weight: 2, fillColor: '#18171b', fillOpacity: 1 }).bindTooltip('Llegada').addTo(lmap);
+  lmap.fitBounds(line.getBounds(), { padding: [16, 16] });
+};
+const elChart = () => {
+  const tk = trks[(ui.ride || '').slice(5)], r = D[ui.ride], el = $('elp'); if (!el || !tk || !tk.el) return;
+  const svg = el.querySelector('svg'), w = svg.clientWidth, h = 180, L = 46, R = 10, T = 22, B = 22, a = tk.el.a, n = a.length, km = (n - 1) * tk.el.s / 1000;
+  const lo = Math.floor((Math.min(...a) - 20) / 50) * 50, hi = Math.ceil((Math.max(...a) + 20) / 50) * 50, X = d => L + d / (km || 1) * (w - L - R), Y = v => T + (1 - (v - lo) / (hi - lo)) * (h - T - B), xs = i => i * tk.el.s / 1000;
+  let g = ''; const st = hi - lo > 600 ? 200 : hi - lo > 250 ? 100 : 50;
+  for (let v = lo; v <= hi; v += st) g += `<line x1="${L}" x2="${w - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
+  const ks = [5, 10, 20, 25, 50, 100].find(x => km / x <= 7) || 100; for (let d = ks; d < km - ks / 3; d += ks) g += `<text x="${X(d)}" y="${h - 5}" text-anchor="middle">${d} km</text>`;
+  const p = a.map((v, i) => (i ? 'L' : 'M') + X(xs(i)).toFixed(1) + ' ' + Y(v).toFixed(1)).join('');
+  let c = ''; (r.climbs || []).forEach((q, i) => { const k0 = Math.round(q.k0 * 1000 / tk.el.s), k1 = Math.round(q.k1 * 1000 / tk.el.s), seg = a.slice(k0, k1 + 1); if (seg.length < 2) return; c += `<path d="M${X(xs(k0))} ${Y(lo)}${seg.map((v, j) => 'L' + X(xs(k0 + j)).toFixed(1) + ' ' + Y(v).toFixed(1)).join('')}L${X(xs(k1))} ${Y(lo)}Z" fill="var(--c1)" opacity=".55"/><text x="${X(xs((k0 + k1) / 2))}" y="${Y(Math.max(...seg)) - 6}" text-anchor="middle" font-weight="700" fill="var(--ink)">${i + 1}</text>`; });
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.style.height = h + 'px';
+  svg.innerHTML = `<g font-size="13" fill="var(--mut)">${g}</g><path d="${p}L${X(km)} ${Y(lo)}L${X(0)} ${Y(lo)}Z" fill="var(--mut)" opacity=".18"/><path d="${p}" fill="none" stroke="var(--mut)" stroke-width="1.5"/>${c}`;
+};
+const climbCharts = () => {
+  const tk = trks[(ui.ride || '').slice(5)], r = D[ui.ride]; if (!tk || !tk.cp) return;
+  document.querySelectorAll('.cpf').forEach(el => {
+    const i = +el.dataset.i, pr = tk.cp[i], c = (r.climbs || [])[i]; if (!pr || !c) return;
+    const svg = el.querySelector('svg'), w = svg.clientWidth, h = 170, L = 42, R = 8, T = 22, B = 22, len = c.len / 1000, step = len > 6 ? 5 : len > 2.5 ? 2 : 1; // tramos de 500, 200 o 100 m
+    const lo = Math.floor((Math.min(...pr) - 10) / 20) * 20, hi = Math.ceil((Math.max(...pr) + 5) / 20) * 20, X = d => L + d / len * (w - L - R), Y = v => T + (1 - (v - lo) / (hi - lo)) * (h - T - B), dx = q => Math.min(len, q * .1);
+    let g = '', s = ''; const yst = hi - lo > 300 ? 100 : hi - lo > 120 ? 50 : 20;
+    for (let v = lo; v <= hi; v += yst) g += `<line x1="${L}" x2="${w - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
+    for (let q = 0; q < pr.length - 1; q += step) {
+      const e = Math.min(pr.length - 1, q + step), d0 = dx(q), d1 = dx(e), gr = (pr[e] - pr[q]) / ((d1 - d0) * 10 || 1);
+      s += `<path d="M${X(d0).toFixed(1)} ${Y(lo)}L${X(d0).toFixed(1)} ${Y(pr[q]).toFixed(1)}L${X(d1).toFixed(1)} ${Y(pr[e]).toFixed(1)}L${X(d1).toFixed(1)} ${Y(lo)}Z" fill="var(--c1)" opacity="${GO[gi(gr)]}" stroke="var(--bg)" stroke-width="1"/>`;
+      if (X(d1) - X(d0) >= 30) s += `<text x="${((X(d0) + X(d1)) / 2).toFixed(1)}" y="${(Math.min(Y(pr[q]), Y(pr[e])) - 5).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--ink)">${Math.round(gr)}</text>`;
+    }
+    const ks = len > 8 ? 2 : len > 3 ? 1 : .5; for (let d = ks; d < len - ks / 3; d += ks) g += `<text x="${X(d)}" y="${h - 5}" text-anchor="middle">${String(d).replace('.', ',')} km</text>`;
+    svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.style.height = h + 'px';
+    svg.innerHTML = `<g font-size="13" fill="var(--mut)">${g}</g>${s}`;
+  });
+};
 const getTrk = async id => {
   const k = id.slice(5); if (trks[k] !== undefined) return;
   if (D['trk-' + k]) { trks[k] = D['trk-' + k]; return; }
@@ -203,6 +259,9 @@ V.salida = s => {
   <div class="k" style="margin:14px 0 6px">${fig.map(f => `<div><span class="big" style="font-size:26px">${f[0]}</span>${f[1]}</div>`).join('')}</div></section>
   <section class="sec"><h2>Qué dice esta salida</h2>${old ? `<div class="note"><p>${r.iid ? 'Esta salida se analizó con una versión anterior. Pulsa «Buscar ahora» o vuelve a traer el historial en Forma para el análisis completo.' : 'Esta salida se analizó con una versión anterior. Vuelve a subir su .FIT en Forma para el análisis completo.'}</p></div>` : ''}<div class="rv">${rv.map(([t, x]) => `<p><b class="${t}">${LB[t]}</b><span>${esc(x)}</span></p>`).join('')}</div></section>
   ${tk && tk.p || tk && tk.h ? `<section class="sec" style="position:relative"><h2>Cómo fue</h2>${tk.p ? `<p class="lg mut"><span><i style="background:var(--c1)"></i>Potencia, W</span></p><div class="ch" id="cp"><svg role="img" aria-label="Potencia a lo largo de la salida"></svg></div>` : ''}${tk.h ? `<p class="lg mut" style="margin-top:12px"><span><i style="background:var(--c2)"></i>Pulso, ppm</span></p><div class="ch" id="chr"><svg role="img" aria-label="Pulso a lo largo de la salida"></svg></div>` : ''}<div class="tip" id="tip2" hidden></div></section>` : tk === 'cargando' ? '<section class="sec"><p class="mut">Cargando la curva…</p></section>' : ''}
+  ${tk && tk.rt && !r.virt ? `<section class="sec"><h2>Ruta</h2><div id="map" role="img" aria-label="Mapa de la ruta"></div><p class="mut" style="margin-top:8px">${(r.climbs || []).length ? 'En rojo, las subidas; toca un número para ver su perfil.' : ''}</p></section>` : ''}
+  ${tk && tk.el ? `<section class="sec"><h2>Perfil</h2><div class="ch" id="elp"><svg role="img" aria-label="Perfil de altitud de la salida"></svg></div></section>` : ''}
+  ${climbSec(r, tk, s)}
   <section class="sec g2">${r.zp ? `<div><h2>Tiempo en zonas de potencia</h2>${zbars(r.zp, E.ZP, E.ZP.map(z => z[3] ? (z[2] ? Math.round(z[2] * k) + '–' : '<') + Math.round(z[3] * k) + ' W' : '>' + Math.round(1.5 * k) + ' W'))}<p class="mut">Sin pedalear: ${r.coast} % del tiempo.</p></div>` : ''}${r.zh ? `<div><h2>Tiempo en zonas de pulso</h2>${zbars(r.zh, E.ZH, E.hrZones(p).map(z => z[2] + '–' + z[3] + ' ppm'))}</div>` : ''}</section>
   ${bests.length ? `<section class="sec"><h2>Mejores potencias</h2><table><thead><tr><th>Duración</th><th class="n">Vatios</th><th class="n">W/kg</th><th class="n">Mejor en 90 días</th></tr></thead><tbody>${bests.map(([x, n]) => { const b = p90(x); return `<tr><td>${n}</td><td class="n">${r[x]}</td><td class="n">${dec(r[x] / p.weight, 2)}</td><td class="n">${r[x] > b && b ? '<b>Nueva marca</b>' : b ? b + ' W' : '–'}</td></tr>`; }).join('')}</tbody></table>${r.sn ? `<p style="margin-top:12px">Arreones detectados: <b>${r.sn}</b>${r.sw ? `. Potencia media los 2 min 30 s siguientes: <b>${r.sw} W</b>, aguante ${r.sk} %` : ''}.</p>` : ''}</section>` : ''}
   <section class="sec"><button class="b s" data-a="delride" data-v="${esc(ui.ride)}">Borrar esta salida</button></section></div>`;
@@ -235,7 +294,7 @@ const rideHover = e => {
   for (const q of tpts) { const x = q.el.querySelector('.cx'); x.setAttribute('x1', q.X(i)); x.setAttribute('x2', q.X(i)); x.setAttribute('visibility', 'visible'); }
 };
 addEventListener('pointermove', rideHover); addEventListener('pointerdown', rideHover);
-const ro2 = new ResizeObserver(() => rideChart());
+const ro2 = new ResizeObserver(() => { rideChart(); elChart(); climbCharts(); });
 
 /* ---------- gráfica de forma ---------- */
 let pts = null;
@@ -259,11 +318,13 @@ const draw = () => {
   if (!ready) return; S = state(); if (!E.ready(S.p)) ui.tab = 'perfil';
   const f = document.activeElement, id = f && main.contains(f) ? f.id : '';
   document.querySelector('nav').innerHTML = '<b>Plan ciclista</b>' + TABS.map(t => `<button data-a="tab" data-v="${t[0]}"${ui.tab === t[0] || (ui.tab === 'salida' && t[0] === (ui.back || 'forma')) ? ' aria-current="page"' : ''}>${t[1]}</button>`).join('');
+  if (lmap) { lmap.remove(); lmap = null; }
   main.innerHTML = V[ui.tab](S);
   for (const k in ui.draft) if ($(k)) $(k).value = ui.draft[k];
   if (id && $(id)) $(id).focus({ preventScroll: true });
   if ($('ch')) { ro.disconnect(); ro.observe($('ch')); chart(); }
-  ro2.disconnect(); if ($('cp') || $('chr')) { ro2.observe($('cp') || $('chr')); rideChart(); }
+  ro2.disconnect(); if ($('cp') || $('chr') || $('elp') || document.querySelector('.cpf')) { ro2.observe($('cp') || $('chr') || $('elp') || document.querySelector('.cpf')); rideChart(); elChart(); climbCharts(); }
+  if ($('map')) rideMap();
 };
 const go = (t, top = true) => { ui.tab = t; draw(); if (top) scrollTo(0, 0); };
 const setP = o => { const was = E.ready(prof()); put('profile', { ...prof(), ...o }); if (!was && E.ready(prof())) { toast('Plan creado. Míralo en Hoy.'); pull(true); } };
@@ -387,6 +448,6 @@ main.addEventListener('focusout', () => setTimeout(() => { if (late && !main.con
 document.addEventListener('visibilitychange', () => { const t = E.local(); if (!document.hidden && t !== today) { if (ui.date === today) ui.date = t; today = t; draw(); } if (!document.hidden && cloud && ready) Promise.all(Object.values(chain)).then(refresh).then(() => pull(true)).catch(() => {}); });
 const hot = window.claude && window.claude.hot;
 if (hot && hot.snapshot) hot.snapshot(() => ({ ui }));
-if (E.V !== 4) main.innerHTML = '<div class="w sec"><h2>Falta un archivo por actualizar</h2><p>app.js y engine.js son de versiones distintas. Sube los dos a la carpeta public de GitHub, espera un par de minutos y recarga. Tus datos están a salvo.</p></div>';
+if (E.V !== 5) main.innerHTML = '<div class="w sec"><h2>Falta un archivo por actualizar</h2><p>app.js y engine.js son de versiones distintas. Sube los dos a la carpeta public de GitHub, espera un par de minutos y recarga. Tus datos están a salvo.</p></div>';
 else if (hot && hot.ready) hot.ready(boot); else boot(hot && hot.data);
 }

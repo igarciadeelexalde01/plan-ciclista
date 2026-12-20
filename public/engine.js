@@ -1,7 +1,7 @@
 /* Motor del plan: fechas, zonas, sesiones, ajustes, carga, archivos FIT/ZWO. Sin acceso a la pantalla. */
 (function (root) {
 'use strict';
-const E = { V: 4 }; // app.js comprueba esta versión
+const E = { V: 5 }; // app.js comprueba esta versión
 /* ---------- fechas (cadenas AAAA-MM-DD) ---------- */
 const p2 = n => String(n).padStart(2, '0');
 E.local = (d = new Date()) => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
@@ -287,7 +287,7 @@ const best = (a, n) => { if (a.length < n) return null; let s = 0, m = 0; for (l
 E.best = best;
 /* pulso medio durante los mejores n segundos de potencia */
 const bestHr = (a, h, n) => { if (a.length < n) return null; let s = 0, m = -1, e = 0; for (let i = 0; i < a.length; i++) { s += a[i]; if (i >= n) s -= a[i - n]; if (i >= n - 1 && s > m) { m = s; e = i; } } const w = h.slice(e - n + 1, e + 1).filter(x => x > 0); return w.length > n * .8 ? Math.round(w.reduce((x, y) => x + y, 0) / w.length) : null; };
-E.AV = 3; // versión del análisis: las salidas con otra se vuelven a analizar
+E.AV = 4; // versión del análisis: las salidas con otra se vuelven a analizar
 /* FTP estimado con las salidas recientes. Suelo: 95 % de los mejores 20 min, o la mejor hora.
    El pulso dice si fue un esfuerzo a tope; si no lo fue, se calcula cuánto faltaba. */
 E.ftpEst = (rides, p, today) => {
@@ -304,14 +304,16 @@ E.ftpEst = (rides, p, today) => {
   return null;
 };
 E.analyse = ({ rec, ses }, p) => {
-  const t0 = (ses[0] && ses[0][2]) || rec[0][253], P = [], H = [], C = []; let any = false, prev = null, dist = 0, up = 0, ref = null;
+  const t0 = (ses[0] && ses[0][2]) || rec[0][253], P = [], H = [], C = [], LA = [], LO = [], AL = [], DS = []; let any = false, prev = null, dist = 0, up = 0, ref = null, cla = null, clo = null, cal = null, cds = null;
   for (const r of rec) {
     const t = r[253]; if (t == null) continue;
     let gap = prev == null ? 1 : t - prev; if (gap <= 0) continue; if (gap > 6) gap = 1; prev = t;
     if (r[7] != null) any = true;
-    for (let k = 0; k < gap; k++) { P.push(r[7] || 0); H.push(r[3] || 0); C.push(r[4] || 0); }
-    if (r[5] != null) dist = Math.max(dist, r[5] / 100);
+    if (r[5] != null) { dist = Math.max(dist, r[5] / 100); cds = dist; }
     const al = r[78] != null ? r[78] / 5 - 500 : r[2] != null ? r[2] / 5 - 500 : null;
+    if (al != null) cal = al;
+    if (r[0] != null && r[1] != null && r[0] !== 0) { cla = r[0] * 180 / 2147483648; clo = r[1] * 180 / 2147483648; }
+    for (let k = 0; k < gap; k++) { P.push(r[7] || 0); H.push(r[3] || 0); C.push(r[4] || 0); LA.push(cla); LO.push(clo); AL.push(cal); DS.push(cds); }
     if (al != null) { if (ref == null || al < ref - 2) ref = al; else if (al > ref + 2) { up += al - ref; ref = al; } }
   }
   const sum = k => ses.reduce((a, s) => a + (s[k] || 0), 0), sec = sum(8) / 1000 || P.length, hs = H.filter(x => x > 0), hr = hs.length ? hs.reduce((a, x) => a + x, 0) / hs.length : null;
@@ -335,7 +337,9 @@ E.analyse = ({ rec, ses }, p) => {
   if (hs.length) o.zh = zt(H, E.hrZones(p).map((z, i, a) => i === a.length - 1 ? 999 : z[3]));
   const cs = C.filter(x => x > 0); if (cs.length > C.length * .3) o.cad = Math.round(cs.reduce((a, x) => a + x, 0) / cs.length);
   const bin = Math.max(5, Math.ceil(P.length / 400)), avgB = a => { const out = []; for (let i = 0; i < a.length; i += bin) { const w = a.slice(i, i + bin), f = w.filter(x => x > 0); out.push(f.length ? Math.round(w.reduce((x, y) => x + y, 0) / (a === H ? f.length : w.length)) : 0); } return out; };
-  o.trk = { bin, p: any ? avgB(P) : null, h: hs.length ? avgB(H) : null };
+  const virt = !!(ses[0] && [6, 58].includes(ses[0][6])), g = E.geo(DS, AL, LA, LO, P, H, virt);
+  o.climbs = g.climbs; if (virt) o.virt = true;
+  o.trk = { bin, p: any ? avgB(P) : null, h: hs.length ? avgB(H) : null, ...g.trk };
   return o;
 };
 /* arreón: 8 s o más por encima del 140 % del FTP; después, media de los 2 min 30 s siguientes */
@@ -350,6 +354,47 @@ E.surges = (P, ftp) => {
   const m = a => a.reduce((x, y) => x + y, 0) / a.length, h = Math.floor(v.length / 2);
   return { sn: v.length, sw: Math.round(m(v)), sk: Math.round(m(v.slice(-h)) / m(v.slice(0, h)) * 100) };
 };
+/* ruta, perfil y subidas (más de 1 km al 5 % de media) */
+E.CL = { len: 1000, g: .05 };
+E.geo = (DS, AL, LA, LO, P, H, virt) => {
+  const n = DS.length, out = { climbs: [], trk: {} };
+  const pts = []; for (let i = 0; i < n; i++) if (LA[i] != null) pts.push(i);
+  if (!virt && pts.length > 30) {
+    const st = Math.ceil(pts.length / 700), t = [], la = [], lo = [], put = i => { t.push(i); la.push(+LA[i].toFixed(5)); lo.push(+LO[i].toFixed(5)); };
+    for (let k = 0; k < pts.length; k += st) put(pts[k]); if (t[t.length - 1] !== pts[pts.length - 1]) put(pts[pts.length - 1]);
+    out.trk.rt = { t, la, lo };
+  }
+  const dmax = DS[n - 1] || 0; if (!(dmax > 1000) || AL.filter(x => x != null).length < n * .5) return out;
+  const S = 20, m = Math.floor(dmax / S) + 1, A = [], T = [], a0 = AL.find(x => x != null); let k = 0;
+  for (let j = 0; j < m; j++) { while (k < n - 1 && !(DS[k] >= j * S)) k++; T.push(k); const v = AL[k]; A.push(v != null ? v : A.length ? A[A.length - 1] : a0); }
+  const a = A.map((_, j) => { let s = 0, c = 0; for (let q = Math.max(0, j - 3); q <= Math.min(m - 1, j + 3); q++) { s += A[q]; c++; } return s / c; }); // suavizado de 140 m
+  const es = Math.max(100, Math.ceil(dmax / 500 / 100) * 100); out.trk.el = { s: es, a: [] }; for (let j = 0; j < m; j += es / S) out.trk.el.a.push(Math.round(a[j]));
+  const avg = (x, i0, i1, z) => { let s = 0, c = 0; for (let q = i0; q < i1; q++) if (z || x[q] > 0) { s += x[q] || 0; c++; } return c ? Math.round(s / c) : null; }, f5 = x => x == null ? null : +x.toFixed(5);
+  let i = 0; const cp = [];
+  while (i < m - 1) {
+    while (i < m - 1 && a[i + 1] <= a[i]) i++;
+    let s = i, pk = i;
+    for (let j = i + 1; j < m; j++) { if (a[j] > a[pk]) pk = j; else if (a[pk] - a[j] > 15 || (j - pk) * S > 600) break; } // un descanso de 15 m o 600 m sin subir la corta
+    let e = pk;
+    for (const lim of [.02, .04]) { // primero se quitan llanos; si no llega al 5 %, también los accesos suaves
+      if (lim > .02 && (a[e] - a[s]) / ((e - s) * S || 1) >= E.CL.g) break;
+      while (e - s > 10 && (a[s + 10] - a[s]) / 200 < lim) s++;
+      while (e - s > 10 && (a[e] - a[e - 10]) / 200 < lim) e--;
+    }
+    const len = (e - s) * S, gain = a[e] - a[s], t0 = T[s], t1 = T[e], t = t1 - t0;
+    if (len >= E.CL.len && gain / len >= E.CL.g && t >= 60) {
+      let gm = 0; for (let q = s; q + 10 <= e; q++) gm = Math.max(gm, (a[q + 10] - a[q]) / 200);
+      const mid = T[Math.round((s + e) / 2)], w = P.some(x => x > 0);
+      out.climbs.push({ k0: Math.round(s * S / 100) / 10, k1: Math.round(e * S / 100) / 10, len, gain: Math.round(gain), g: Math.round(gain / len * 1000) / 10, gm: Math.round(gm * 1000) / 10, t, w: w ? avg(P, t0, t1, 1) : null, w1: w ? avg(P, t0, mid, 1) : null, w2: w ? avg(P, mid, t1, 1) : null, hr: avg(H, t0, t1), vam: Math.round(gain / t * 3600), t0, t1, la0: f5(LA[t0]), lo0: f5(LO[t0]), la1: f5(LA[t1]), lo1: f5(LO[t1]) });
+      const pr = []; for (let q = s; q <= e; q += 5) pr.push(Math.round(a[q] * 10) / 10); if ((e - s) % 5) pr.push(Math.round(a[e] * 10) / 10); cp.push(pr);
+    }
+    i = pk > i ? pk : i + 1;
+  }
+  if (cp.length) out.trk.cp = cp;
+  return out;
+};
+const hav = (a, b, c, d) => { const R = 6371e3, r = Math.PI / 180, x = Math.sin((c - a) * r / 2) ** 2 + Math.cos(a * r) * Math.cos(c * r) * Math.sin((d - b) * r / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); };
+E.same = (c, d) => c.la0 != null && d.la0 != null && hav(c.la0, c.lo0, d.la0, d.lo0) < 250 && hav(c.la1, c.lo1, d.la1, d.lo1) < 250;
 /* análisis de una salida: frases con su tipo (bien, ojo, dato) */
 E.KZ = { umbral: [3, 'Z4'], overunder: [3, 'Z4'], vo2: [4, 'Z5'], t3015: [4, 'Z5'], test: [3, 'Z4'], largafin: [2, 'Z3'] };
 E.review = (r, q, rides, p) => {
@@ -387,6 +432,18 @@ E.review = (r, q, rides, p) => {
   if (r.tss >= 200 || (r.tss >= 140 && IF >= .85)) add('ojo', 'Carga alta: los próximos 1 o 2 días, suave. Come e hidrátate bien hoy.');
   if (r.cad) add(r.cad < 78 ? 'ojo' : 'dato', r.cad < 78 ? `Cadencia media ${r.cad} rpm: baja. Con tu espalda, mejor por encima de 80 en los tramos de fuerza.` : `Cadencia media ${r.cad} rpm.`);
   if (!r.power) add('dato', 'Salida sin potencia: el análisis se basa en el pulso.');
+  /* subidas */
+  const cl = r.climbs || [];
+  if (cl.length) {
+    const top = cl.reduce((x, y) => y.gain * y.g > x.gain * x.g ? y : x), ix = cl.indexOf(top) + 1;
+    add('dato', `${cl.length === 1 ? '1 subida' : cl.length + ' subidas'} de más de 1 km al 5 %. La más dura, la ${ix}: ${String(Math.round(top.len / 100) / 10).replace('.', ',')} km al ${String(top.g).replace('.', ',')} %${top.w ? `, a ${top.w} W (${(top.w / p.weight).toFixed(2).replace('.', ',')} W/kg)` : ''}.`);
+    cl.forEach((c, i) => {
+      if (c.w1 && c.w2 && c.t >= 240 && c.w2 / c.w1 < .9) add('ojo', `Subida ${i + 1}: empezaste fuerte y caíste un ${Math.round((1 - c.w2 / c.w1) * 100)} % en la segunda mitad. Sal un poco más contenido y acaba fuerte.`);
+      else if (c.w1 && c.w2 && c.t >= 240 && c.w2 / c.w1 > 1.03) add('bien', `Subida ${i + 1}: bien dosificada, acabaste más fuerte de lo que empezaste.`);
+      const best = (rides || []).filter(x => x.date < r.date).flatMap(x => (x.climbs || []).filter(d => E.same(c, d)).map(d => d.t)).reduce((x, y) => Math.min(x, y), Infinity);
+      if (isFinite(best)) add(c.t < best ? 'bien' : 'dato', c.t < best ? `Subida ${i + 1}: tu mejor tiempo hasta ahora en esta subida.` : `Subida ${i + 1}: a ${E.dur(c.t - best)} de tu mejor tiempo en ella.`);
+    });
+  }
   return out;
 };
 root.Engine = E;
