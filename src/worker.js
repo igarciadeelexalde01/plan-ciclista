@@ -100,6 +100,12 @@ async function api(req, env, url) {
     if (!Array.isArray(c) || c.length < 2) return json({ error: 'El servicio de rutas no ha devuelto un trazado.' }, 502);
     return json({ c: c.map(p => [Math.round(p[1] * 1e6) / 1e6, Math.round(p[0] * 1e6) / 1e6, typeof p[2] === 'number' ? Math.round(p[2] * 10) / 10 : null]) });
   }
+  if (ruta === '/api/geo/buscar' && m === 'GET') { // Nominatim (OpenStreetMap): solo al pulsar Buscar
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 120); if (q.length < 2) return json({ r: [] });
+    let r; try { r = await fetch(`${env.SEARCH_URL}/search?format=jsonv2&limit=5&accept-language=es&q=${encodeURIComponent(q)}`, { headers: { 'user-agent': 'plan-ciclista/1.0 (uso personal)' } }); } catch { r = null; }
+    const l = r && r.ok ? await r.json().catch(() => null) : null; if (!Array.isArray(l)) return json({ error: 'No se ha podido buscar.' }, 502);
+    return json({ r: l.map(x => ({ n: String(x.display_name || '').slice(0, 200), la: +x.lat, lo: +x.lon })).filter(x => isFinite(x.la) && isFinite(x.lo)) });
+  }
   if (ruta === '/api/geo/altitud' && m === 'POST') {
     const b = await req.json().catch(() => null), la = b && b.la, lo = b && b.lo, ok = a => Array.isArray(a) && a.every(x => typeof x === 'number' && isFinite(x) && Math.abs(x) <= 180);
     if (!ok(la) || !ok(lo) || la.length !== lo.length || !la.length || la.length > 400) return json({ error: 'Puntos no válidos.' }, 400);
@@ -143,7 +149,7 @@ const limpio = v => typeof v === 'string' ? v.normalize('NFC').trim() : '';
 const limpiaClave = v => limpio(v).replace(/[^\x21-\x7e]/g, '').replace(/["'`]/g, '').replace(/^(INTERVALS_)?API_KEY[:=]/i, '');
 export default {
   async fetch(req, env0) {
-    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', APP_PASSWORD: limpio(env0.APP_PASSWORD), INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
+    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', SEARCH_URL: env0.SEARCH_URL || 'https://nominatim.openstreetmap.org', APP_PASSWORD: limpio(env0.APP_PASSWORD), INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try { return await api(req, env, url); } catch (e) { return json({ error: e.intervals ? e.message : 'Error del servidor.' }, e.intervals ? 502 : 500); }
