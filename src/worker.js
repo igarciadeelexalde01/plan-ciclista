@@ -5,7 +5,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 const DIAS_SESION = 90, MAX_DOC = 200_000;
-const DOC = /^(profile|(race|ov|ck|log|ride|trk|test|meta)-[\w-]{1,60})$/, EV = /^plan-ciclista-\d{4}-\d{2}-\d{2}$/, FECHA = /^\d{4}-\d{2}-\d{2}$/;
+const DOC = /^(profile|(race|ov|ck|log|ride|trk|route|rpt|test|meta)-[\w-]{1,60})$/, EV = /^plan-ciclista-\d{4}-\d{2}-\d{2}$/, FECHA = /^\d{4}-\d{2}-\d{2}$/;
 const json = (o, status = 200, h = {}) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...h } });
 const enc = new TextEncoder();
 const hmac = async (clave, txt) => {
@@ -70,7 +70,7 @@ async function api(req, env, url) {
 
   if (ruta === '/api/docs' && m === 'GET') {
     /* los datos ya son JSON válido: se unen sin volver a interpretarlos, para gastar poca CPU */
-    const t = (await db.todos()).filter(d => !d.id.startsWith('trk-')).map(d => JSON.stringify(d.id) + ':' + d.data).join(','); // las curvas se piden una a una
+    const t = (await db.todos()).filter(d => !/^(trk|rpt)-/.test(d.id)).map(d => JSON.stringify(d.id) + ':' + d.data).join(','); // las curvas se piden una a una
     return new Response(`{"docs":{${t}},"intervals":${!!env.INTERVALS_API_KEY}}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
   }
   if (ruta === '/api/docs' && m === 'POST') { // recuperar una copia, hasta 100 datos por petición
@@ -88,6 +88,29 @@ async function api(req, env, url) {
       if (!o || typeof o !== 'object' || Array.isArray(o) || t.length > MAX_DOC) return json({ error: 'Dato no válido.' }, 400);
       await db.poner(d[1], t); return json({ ok: true });
     }
+  }
+
+  /* rutas: BRouter (OpenStreetMap) para ajustar a caminos, Open-Meteo para la altitud */
+  if (ruta === '/api/geo/ruta' && m === 'GET') {
+    const ll = url.searchParams.get('lonlats') || '', pf = url.searchParams.get('perfil') || '', N = '-?\\d{1,3}\\.\\d{1,7}';
+    if (!new RegExp(`^${N},${N}(\\|${N},${N}){1,49}$`).test(ll) || !['fastbike', 'trekking'].includes(pf)) return json({ error: 'Puntos no válidos.' }, 400);
+    let r; try { r = await fetch(`${env.GEO_ROUTER_URL}/brouter?lonlats=${ll}&profile=${pf}&alternativeidx=0&format=geojson`, { headers: { 'user-agent': 'plan-ciclista/1.0' } }); } catch { r = null; }
+    if (!r || !r.ok) return json({ error: 'No se ha encontrado camino entre esos puntos. Prueba otro punto o desactiva «Ajustar a caminos».' }, 502);
+    const g = await r.json().catch(() => null), c = g && g.features && g.features[0] && g.features[0].geometry && g.features[0].geometry.coordinates;
+    if (!Array.isArray(c) || c.length < 2) return json({ error: 'El servicio de rutas no ha devuelto un trazado.' }, 502);
+    return json({ c: c.map(p => [Math.round(p[1] * 1e6) / 1e6, Math.round(p[0] * 1e6) / 1e6, typeof p[2] === 'number' ? Math.round(p[2] * 10) / 10 : null]) });
+  }
+  if (ruta === '/api/geo/altitud' && m === 'POST') {
+    const b = await req.json().catch(() => null), la = b && b.la, lo = b && b.lo, ok = a => Array.isArray(a) && a.every(x => typeof x === 'number' && isFinite(x) && Math.abs(x) <= 180);
+    if (!ok(la) || !ok(lo) || la.length !== lo.length || !la.length || la.length > 400) return json({ error: 'Puntos no válidos.' }, 400);
+    const e = [];
+    for (let i = 0; i < la.length; i += 100) {
+      let r; try { r = await fetch(`${env.ELEV_URL}/v1/elevation?latitude=${la.slice(i, i + 100).map(x => x.toFixed(5)).join(',')}&longitude=${lo.slice(i, i + 100).map(x => x.toFixed(5)).join(',')}`, { headers: { 'user-agent': 'plan-ciclista/1.0' } }); } catch { r = null; }
+      const o = r && r.ok ? await r.json().catch(() => null) : null;
+      if (!o || !Array.isArray(o.elevation)) return json({ error: 'No se ha podido obtener la altitud. Prueba en un rato.' }, 502);
+      e.push(...o.elevation.map(x => typeof x === 'number' ? x : null));
+    }
+    return json({ e });
   }
 
   if (ruta.startsWith('/api/intervals/')) {
@@ -120,7 +143,7 @@ const limpio = v => typeof v === 'string' ? v.normalize('NFC').trim() : '';
 const limpiaClave = v => limpio(v).replace(/[^\x21-\x7e]/g, '').replace(/["'`]/g, '').replace(/^(INTERVALS_)?API_KEY[:=]/i, '');
 export default {
   async fetch(req, env0) {
-    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, APP_PASSWORD: limpio(env0.APP_PASSWORD), INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
+    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', APP_PASSWORD: limpio(env0.APP_PASSWORD), INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try { return await api(req, env, url); } catch (e) { return json({ error: e.intervals ? e.message : 'Error del servidor.' }, e.intervals ? 502 : 500); }
