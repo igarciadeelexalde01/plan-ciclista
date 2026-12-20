@@ -6,7 +6,7 @@ const fd = (s, long) => { const [, m, d] = s.split('-').map(Number); return (lon
 const hm = m => m >= 60 ? Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + String(m % 60).padStart(2, '0') : '') : m + ' min';
 const dec = (x, n = 1) => x == null || !isFinite(x) ? '–' : x.toFixed(n).replace('.', ',');
 const RT = { xco: 'BTT: XCO', xcm: 'BTT: maratón', ruta: 'Carretera en línea', cri: 'Contrarreloj', marcha: 'Marcha' };
-const TABS = [['hoy', 'Hoy'], ['plan', 'Plan'], ['forma', 'Forma'], ['carreras', 'Carreras'], ['perfil', 'Perfil']];
+const TABS = [['hoy', 'Hoy'], ['plan', 'Plan'], ['forma', 'Forma'], ['rutas', 'Rutas'], ['carreras', 'Carreras'], ['perfil', 'Perfil']];
 
 /* ---------- datos ---------- */
 let D = {}, col = null, localOnly = false, ready = false, cloud = null; // cloud: servidor propio en Cloudflare
@@ -206,35 +206,157 @@ const rideMap = async () => {
   L.circleMarker(ll[ll.length - 1], { radius: 6, color: '#fff', weight: 2, fillColor: '#18171b', fillOpacity: 1 }).bindTooltip('Llegada').addTo(lmap);
   lmap.fitBounds(line.getBounds(), { padding: [16, 16] });
 };
-const elChart = () => {
-  const tk = trks[(ui.ride || '').slice(5)], r = D[ui.ride], el = $('elp'); if (!el || !tk || !tk.el) return;
-  const svg = el.querySelector('svg'), w = svg.clientWidth, h = 180, L = 46, R = 10, T = 22, B = 22, a = tk.el.a, n = a.length, km = (n - 1) * tk.el.s / 1000;
-  const lo = Math.floor((Math.min(...a) - 20) / 50) * 50, hi = Math.ceil((Math.max(...a) + 20) / 50) * 50, X = d => L + d / (km || 1) * (w - L - R), Y = v => T + (1 - (v - lo) / (hi - lo)) * (h - T - B), xs = i => i * tk.el.s / 1000;
+/* perfil de altitud y perfil de una subida, para salidas y rutas */
+const drawProfile = (svg, el, climbs) => {
+  const w = svg.clientWidth, h = 180, L = 46, R = 10, T = 22, B = 22, a = el.a, n = a.length, km = (n - 1) * el.s / 1000;
+  if (n < 2 || !w) return;
+  const lo = Math.floor((Math.min(...a) - 20) / 50) * 50, hi = Math.ceil((Math.max(...a) + 20) / 50) * 50, X = d => L + d / (km || 1) * (w - L - R), Y = v => T + (1 - (v - lo) / (hi - lo)) * (h - T - B), xs = i => i * el.s / 1000;
   let g = ''; const st = hi - lo > 600 ? 200 : hi - lo > 250 ? 100 : 50;
   for (let v = lo; v <= hi; v += st) g += `<line x1="${L}" x2="${w - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
-  const ks = [5, 10, 20, 25, 50, 100].find(x => km / x <= 7) || 100; for (let d = ks; d < km - ks / 3; d += ks) g += `<text x="${X(d)}" y="${h - 5}" text-anchor="middle">${d} km</text>`;
+  const ks = [1, 2, 5, 10, 20, 25, 50, 100].find(x => km / x <= 7) || 100; for (let d = ks; d < km - ks / 3; d += ks) g += `<text x="${X(d)}" y="${h - 5}" text-anchor="middle">${d} km</text>`;
   const p = a.map((v, i) => (i ? 'L' : 'M') + X(xs(i)).toFixed(1) + ' ' + Y(v).toFixed(1)).join('');
-  let c = ''; (r.climbs || []).forEach((q, i) => { const k0 = Math.round(q.k0 * 1000 / tk.el.s), k1 = Math.round(q.k1 * 1000 / tk.el.s), seg = a.slice(k0, k1 + 1); if (seg.length < 2) return; c += `<path d="M${X(xs(k0))} ${Y(lo)}${seg.map((v, j) => 'L' + X(xs(k0 + j)).toFixed(1) + ' ' + Y(v).toFixed(1)).join('')}L${X(xs(k1))} ${Y(lo)}Z" fill="var(--c1)" opacity=".55"/><text x="${X(xs((k0 + k1) / 2))}" y="${Y(Math.max(...seg)) - 6}" text-anchor="middle" font-weight="700" fill="var(--ink)">${i + 1}</text>`; });
+  let c = ''; (climbs || []).forEach((q, i) => { const k0 = Math.round(q.k0 * 1000 / el.s), k1 = Math.round(q.k1 * 1000 / el.s), seg = a.slice(k0, k1 + 1); if (seg.length < 2) return; c += `<path d="M${X(xs(k0))} ${Y(lo)}${seg.map((v, j) => 'L' + X(xs(k0 + j)).toFixed(1) + ' ' + Y(v).toFixed(1)).join('')}L${X(xs(k0 + seg.length - 1))} ${Y(lo)}Z" fill="var(--c1)" opacity=".55"/><text x="${X(xs((k0 + k1) / 2))}" y="${Y(Math.max(...seg)) - 6}" text-anchor="middle" font-weight="700" fill="var(--ink)">${i + 1}</text>`; });
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.style.height = h + 'px';
   svg.innerHTML = `<g font-size="13" fill="var(--mut)">${g}</g><path d="${p}L${X(km)} ${Y(lo)}L${X(0)} ${Y(lo)}Z" fill="var(--mut)" opacity=".18"/><path d="${p}" fill="none" stroke="var(--mut)" stroke-width="1.5"/>${c}`;
 };
-const climbCharts = () => {
-  const tk = trks[(ui.ride || '').slice(5)], r = D[ui.ride]; if (!tk || !tk.cp) return;
-  document.querySelectorAll('.cpf').forEach(el => {
-    const i = +el.dataset.i, pr = tk.cp[i], c = (r.climbs || [])[i]; if (!pr || !c) return;
-    const svg = el.querySelector('svg'), w = svg.clientWidth, h = 170, L = 42, R = 8, T = 22, B = 22, len = c.len / 1000, step = len > 6 ? 5 : len > 2.5 ? 2 : 1; // tramos de 500, 200 o 100 m
-    const lo = Math.floor((Math.min(...pr) - 10) / 20) * 20, hi = Math.ceil((Math.max(...pr) + 5) / 20) * 20, X = d => L + d / len * (w - L - R), Y = v => T + (1 - (v - lo) / (hi - lo)) * (h - T - B), dx = q => Math.min(len, q * .1);
-    let g = '', s = ''; const yst = hi - lo > 300 ? 100 : hi - lo > 120 ? 50 : 20;
-    for (let v = lo; v <= hi; v += yst) g += `<line x1="${L}" x2="${w - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
-    for (let q = 0; q < pr.length - 1; q += step) {
-      const e = Math.min(pr.length - 1, q + step), d0 = dx(q), d1 = dx(e), gr = (pr[e] - pr[q]) / ((d1 - d0) * 10 || 1);
-      s += `<path d="M${X(d0).toFixed(1)} ${Y(lo)}L${X(d0).toFixed(1)} ${Y(pr[q]).toFixed(1)}L${X(d1).toFixed(1)} ${Y(pr[e]).toFixed(1)}L${X(d1).toFixed(1)} ${Y(lo)}Z" fill="var(--c1)" opacity="${GO[gi(gr)]}" stroke="var(--bg)" stroke-width="1"/>`;
-      if (X(d1) - X(d0) >= 30) s += `<text x="${((X(d0) + X(d1)) / 2).toFixed(1)}" y="${(Math.min(Y(pr[q]), Y(pr[e])) - 5).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--ink)">${Math.round(gr)}</text>`;
-    }
-    const ks = len > 8 ? 2 : len > 3 ? 1 : .5; for (let d = ks; d < len - ks / 3; d += ks) g += `<text x="${X(d)}" y="${h - 5}" text-anchor="middle">${String(d).replace('.', ',')} km</text>`;
-    svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.style.height = h + 'px';
-    svg.innerHTML = `<g font-size="13" fill="var(--mut)">${g}</g>${s}`;
-  });
+const drawClimb = (svg, pr, c) => {
+  const w = svg.clientWidth, h = 170, L = 42, R = 8, T = 22, B = 22, len = c.len / 1000, step = len > 6 ? 5 : len > 2.5 ? 2 : 1; // tramos de 500, 200 o 100 m
+  if (!w || !pr || pr.length < 2) return;
+  const lo = Math.floor((Math.min(...pr) - 10) / 20) * 20, hi = Math.ceil((Math.max(...pr) + 5) / 20) * 20, X = d => L + d / len * (w - L - R), Y = v => T + (1 - (v - lo) / (hi - lo)) * (h - T - B), dx = q => Math.min(len, q * .1);
+  let g = '', s = ''; const yst = hi - lo > 300 ? 100 : hi - lo > 120 ? 50 : 20;
+  for (let v = lo; v <= hi; v += yst) g += `<line x1="${L}" x2="${w - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`;
+  for (let q = 0; q < pr.length - 1; q += step) {
+    const e = Math.min(pr.length - 1, q + step), d0 = dx(q), d1 = dx(e), gr = (pr[e] - pr[q]) / ((d1 - d0) * 10 || 1);
+    s += `<path d="M${X(d0).toFixed(1)} ${Y(lo)}L${X(d0).toFixed(1)} ${Y(pr[q]).toFixed(1)}L${X(d1).toFixed(1)} ${Y(pr[e]).toFixed(1)}L${X(d1).toFixed(1)} ${Y(lo)}Z" fill="var(--c1)" opacity="${GO[Math.max(0, gi(gr))]}" stroke="var(--bg)" stroke-width="1"/>`;
+    if (X(d1) - X(d0) >= 30) s += `<text x="${((X(d0) + X(d1)) / 2).toFixed(1)}" y="${(Math.min(Y(pr[q]), Y(pr[e])) - 5).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--ink)">${Math.round(gr)}</text>`;
+  }
+  const ks = len > 8 ? 2 : len > 3 ? 1 : .5; for (let d = ks; d < len - ks / 3; d += ks) g += `<text x="${X(d)}" y="${h - 5}" text-anchor="middle">${String(d).replace('.', ',')} km</text>`;
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.style.height = h + 'px';
+  svg.innerHTML = `<g font-size="13" fill="var(--mut)">${g}</g>${s}`;
+};
+const elChart = () => { const tk = trks[(ui.ride || '').slice(5)], el = $('elp'); if (el && tk && tk.el) drawProfile(el.querySelector('svg'), tk.el, (D[ui.ride] || {}).climbs); };
+const climbCharts = () => { const tk = trks[(ui.ride || '').slice(5)], r = D[ui.ride]; if (!tk || !tk.cp || !r) return; document.querySelectorAll('.cpf').forEach(el => drawClimb(el.querySelector('svg'), tk.cp[+el.dataset.i], (r.climbs || [])[+el.dataset.i])); };
+
+/* ---------- rutas: dibujar, medir y exportar ---------- */
+let ed = null, emap = null, editing = false;
+const hv = (a, b) => { const R = 6371e3, k = Math.PI / 180, x = Math.sin((b[0] - a[0]) * k / 2) ** 2 + Math.cos(a[0] * k) * Math.cos(b[0] * k) * Math.sin((b[1] - a[1]) * k / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); };
+const lonlats = a => a.map(p => p[1].toFixed(6) + ',' + p[0].toFixed(6)).join('|');
+const gRoute = async (a, pf) => { // a: [[lat, lon]] → [[lat, lon, alt]]
+  const out = [];
+  for (let i = 0; i < a.length - 1; i += 39) {
+    const part = a.slice(i, i + 40); let c;
+    if (cloud) c = (await call('geo/ruta?perfil=' + pf + '&lonlats=' + encodeURIComponent(lonlats(part)))).c;
+    else { const r = await fetch(`https://brouter.de/brouter?lonlats=${lonlats(part)}&profile=${pf}&alternativeidx=0&format=geojson`).catch(() => null); const g = r && r.ok ? await r.json().catch(() => null) : null; const k = g && g.features && g.features[0].geometry.coordinates; if (!k) throw Error('No se ha encontrado camino entre esos puntos.'); c = k.map(p => [p[1], p[0], typeof p[2] === 'number' ? p[2] : null]); }
+    out.push(...(out.length ? c.slice(1) : c));
+  }
+  return out;
+};
+const gAlt = async pts => { // rellena las altitudes que falten
+  const idx = pts.map((p, i) => p[2] == null ? i : -1).filter(i => i >= 0); if (!idx.length) return;
+  for (let i = 0; i < idx.length; i += 400) {
+    const part = idx.slice(i, i + 400), la = part.map(k => +pts[k][0].toFixed(5)), lo = part.map(k => +pts[k][1].toFixed(5)); let e;
+    if (cloud) e = (await call('geo/altitud', 'POST', { la, lo })).e;
+    else { e = []; for (let j = 0; j < la.length; j += 100) { const r = await fetch(`https://api.open-meteo.com/v1/elevation?latitude=${la.slice(j, j + 100).join(',')}&longitude=${lo.slice(j, j + 100).join(',')}`).catch(() => null); const o = r && r.ok ? await r.json() : null; if (!o) throw Error('No se ha podido obtener la altitud.'); e.push(...o.elevation); } }
+    part.forEach((k, j) => pts[k][2] = e[j]);
+  }
+};
+const straight = (a, b) => { const d = hv(a, b), n = Math.max(1, Math.ceil(d / 50)), o = []; for (let i = 1; i <= n; i++) o.push([a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n, null]); return o; };
+const rPts = () => ed.segs.flat();
+const prof2 = () => ed.kind === 'btt' ? 'trekking' : 'fastbike';
+/* tiempo estimado: física sencilla, a un ritmo de fondo */
+const speedAt = (P, g, m, cda, crr) => { let lo = .3, hi = 25; const th = Math.atan(g); for (let k = 0; k < 40; k++) { const v = (lo + hi) / 2, f = m * 9.81 * (Math.sin(th) + crr * Math.cos(th)) + .6 * cda * v * v; if (f * v / .97 > P) hi = v; else lo = v; } return lo; };
+const routeStats = all => {
+  if (all.length < 2) return null;
+  const D0 = [0]; for (let i = 1; i < all.length; i++) D0.push(D0[i - 1] + hv(all[i - 1], all[i]));
+  const tot = D0[D0.length - 1], hasE = all.every(p => p[2] != null); if (!(tot > 0)) return null;
+  const rd = [], re = [], rla = [], rlo = []; let k = 0;
+  for (let d = 0; d <= tot; d += 10) { while (k < all.length - 2 && D0[k + 1] < d) k++; const f = D0[k + 1] > D0[k] ? (d - D0[k]) / (D0[k + 1] - D0[k]) : 0, A = all[k], Bp = all[k + 1]; rd.push(d); rla.push(A[0] + (Bp[0] - A[0]) * f); rlo.push(A[1] + (Bp[1] - A[1]) * f); re.push(hasE ? A[2] + (Bp[2] - A[2]) * f : null); }
+  const o = { km: tot / 1000, n: all.length };
+  if (!hasE) return o;
+  const sm = re.map((_, j) => { let s = 0, c = 0; for (let q = Math.max(0, j - 3); q <= Math.min(re.length - 1, j + 3); q++) { s += re[q]; c++; } return s / c; });
+  let up = 0, down = 0, ref = sm[0];
+  for (const v of sm) { if (v > ref + 3) { up += v - ref; ref = v; } else if (v < ref - 3) { down += ref - v; ref = v; } }
+  const g = E.geo(rd, re, rla, rlo, rd.map(() => 0), rd.map(() => 0), true), p = S.p, btt = ed.kind === 'btt', P = (p.ftp || 250) * (btt ? .62 : .68), m = (p.weight || 75) + (btt ? 12 : 9);
+  let t = 0; for (let j = 10; j < sm.length; j += 10) { const gr = (sm[j] - sm[j - 10]) / 100; t += 100 / Math.min(speedAt(P, gr, m, btt ? .45 : .32, btt ? .012 : .005), btt ? 9 : 16); }
+  return { ...o, up: Math.round(up), down: Math.round(down), max: Math.round(Math.max(...sm)), min: Math.round(Math.min(...sm)), climbs: g.climbs, el: g.trk.el, cp: g.trk.cp || [], min_: Math.round(t / 60) };
+};
+const renderRoute = () => {
+  if (!ed || !$('emap')) return;
+  const all = rPts(), st = routeStats(all); ed.st = st;
+  if (emap) {
+    ed.line.setLatLngs(all.map(p => [p[0], p[1]]));
+    ed.marks.clearLayers();
+    if (all.length) window.L.circleMarker([all[0][0], all[0][1]], { radius: 7, color: '#fff', weight: 2, fillColor: '#1d7a3a', fillOpacity: 1 }).bindTooltip('Salida').addTo(ed.marks);
+    if (all.length > 1) window.L.circleMarker([all[all.length - 1][0], all[all.length - 1][1]], { radius: 7, color: '#fff', weight: 2, fillColor: '#18171b', fillOpacity: 1 }).bindTooltip('Final').addTo(ed.marks);
+    if (st && st.climbs) st.climbs.forEach((c, i) => { const seg = []; let d = 0; for (let j = 0; j < all.length; j++) { if (j) d += hv(all[j - 1], all[j]); if (d >= c.k0 * 1000 && d <= c.k1 * 1000) seg.push([all[j][0], all[j][1]]); } if (seg.length > 1) { window.L.polyline(seg, { color: cssColor('--c1'), weight: 6 }).addTo(ed.marks); window.L.marker(seg[0], { icon: window.L.divIcon({ className: 'cn', html: String(i + 1), iconSize: [26, 26] }), interactive: false }).addTo(ed.marks); } });
+  }
+  $('rst').innerHTML = st ? [[dec(st.km, 1) + ' km', 'distancia'], st.up != null && ['+' + st.up + ' m', 'desnivel'], st.down != null && [(st.down ? '−' : '') + st.down + ' m', 'bajada'], st.max != null && [st.max + ' m', 'altura máx.'], st.min_ && [hm(st.min_), 'tiempo estimado'], st.min_ && [dec(st.km / st.min_ * 60, 1) + ' km/h', 'media estimada']].filter(Boolean).map(f => `<div><span class="big" style="font-size:28px">${f[0]}</span>${f[1]}</div>`).join('') : `<p>${ed.kind === 'btt' ? '' : ''}Toca el mapa para poner la salida y después cada punto por donde quieras pasar. O pulsa «Dibujar» y traza la ruta con el dedo.</p>`;
+  const pf = $('rpf'); pf.hidden = !(st && st.el); if (st && st.el) drawProfile(pf.querySelector('svg'), st.el, st.climbs);
+  const cl = st && st.climbs || [];
+  $('rcl').innerHTML = st && st.el ? (cl.length ? `<h2 style="margin-top:18px">Subidas</h2><p class="lg mut">Pendiente de cada tramo: ${GR.map((g, i) => `<span><i style="background:var(--c1);opacity:${GO[i]};height:12px;width:14px"></i>${g[1]}</span>`).join('')}</p>` + cl.map((c, i) => `<div class="cl"><h3>${i + 1}. Del km ${dec(c.k0)} al ${dec(c.k1)}</h3><div class="k" style="margin:8px 0">${[[dec(c.len / 1000, 1) + ' km', 'longitud'], ['+' + c.gain + ' m', 'desnivel'], [dec(c.g) + ' %', 'media'], [dec(c.gm) + ' %', 'máx. en 200 m']].map(f => `<div><span class="big" style="font-size:22px">${f[0]}</span>${f[1]}</div>`).join('')}</div><div class="ch rcp" data-i="${i}"><svg role="img" aria-label="Perfil de la subida ${i + 1}"></svg></div></div>`).join('') : '<p style="margin-top:14px">Sin subidas de más de 1 km al 5 %.</p>') : '';
+  document.querySelectorAll('.rcp').forEach(e => drawClimb(e.querySelector('svg'), st.cp[+e.dataset.i], cl[+e.dataset.i]));
+  $('rundo').disabled = $('rclose').disabled = $('rclear').disabled = !all.length; $('rsave').disabled = $('rgpx').disabled = !(st && st.km > 0);
+};
+const busy = (t) => { const m = $('rmsg'); if (m) m.textContent = t || ''; document.querySelectorAll('.etb button,#rsave').forEach(b => b.dataset.busy = t ? 1 : ''); };
+const job = fn => { ed.q = ed.q.then(async () => { busy('Calculando…'); try { await fn(); ed.dirty = true; } catch (e) { if (!e.login) toast(e.message || 'No se ha podido calcular.'); } busy(''); renderRoute(); }); };
+const addTo = async (ll, snap) => { // un punto más: tramo nuevo desde el final
+  const all = rPts();
+  if (!all.length) { const seg = [[ll[0], ll[1], null]]; await gAlt(seg); ed.segs.push(seg); return; }
+  const end = all[all.length - 1]; let seg;
+  if (snap) seg = (await gRoute([end, ll], prof2())).slice(1); else seg = straight(end, ll);
+  await gAlt(seg); if (seg.length) ed.segs.push(seg);
+};
+const addStroke = async line => { // trazo a mano: se convierte en puntos de paso cada 300 m
+  const wp = [line[0]]; let acc = 0;
+  for (let i = 1; i < line.length; i++) { acc += hv(line[i - 1], line[i]); if (acc >= (ed.snap ? 300 : 40)) { wp.push(line[i]); acc = 0; } }
+  if (hv(wp[wp.length - 1], line[line.length - 1]) > 20) wp.push(line[line.length - 1]);
+  const all = rPts(), seg = [];
+  if (!all.length) seg.push([wp[0][0], wp[0][1], null]);
+  const from = all.length ? [all[all.length - 1]] : [wp[0]];
+  if (ed.snap) { const c = await gRoute([...from, ...wp.slice(all.length ? 0 : 1)], prof2()); seg.push(...c.slice(1)); }
+  else { let a = from[0]; for (const p of wp.slice(all.length ? 0 : 1)) { seg.push(...straight(a, p)); a = p; } }
+  await gAlt(seg); if (seg.length) ed.segs.push(seg);
+};
+const openEditor = async id => {
+  editing = true; ed = { id: id || null, name: '', kind: 'road', snap: true, segs: [], q: Promise.resolve(), draw: false, dirty: false };
+  if (id) {
+    const m = D['route-' + id] || {}; Object.assign(ed, { name: m.name || '', kind: m.kind || 'road', snap: m.snap !== false });
+    let p = D['rpt-' + id]; if (!p && cloud) try { p = await call('docs/rpt-' + id); } catch (e) { p = null; }
+    if (p && p.la) { const all = p.la.map((x, i) => [x, p.lo[i], p.el ? p.el[i] : null]); let a = 0; for (const b of (p.b || [all.length])) { ed.segs.push(all.slice(a, b)); a = b; } }
+  }
+  ui.tab = 'rutas'; draw(); ed.mounted = true; scrollTo(0, 0);
+  try { await leaflet(); } catch (e) { $('emap').textContent = 'No se ha podido cargar el mapa.'; return; }
+  const L = window.L, el = $('emap'); if (!el) return;
+  emap = L.map(el, { scrollWheelZoom: true, doubleClickZoom: false });
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: 'Mapa &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> · Rutas BRouter · Altitud Open-Meteo' }).addTo(emap);
+  ed.line = L.polyline([], { color: cssColor('--c2'), weight: 5, opacity: .9 }).addTo(emap); ed.marks = L.layerGroup().addTo(emap); ed.tmp = L.polyline([], { color: cssColor('--c1'), weight: 4, dashArray: '6 6' }).addTo(emap);
+  const all = rPts();
+  if (all.length > 1) emap.fitBounds(L.latLngBounds(all.map(p => [p[0], p[1]])), { padding: [20, 20] });
+  else { const c = (S.rides.slice().sort((a, b) => b.start - a.start).flatMap(x => x.climbs || []).find(x => x.la0 != null)); if (c) emap.setView([c.la0, c.lo0], 11); else emap.setView([40.42, -3.7], 6); }
+  emap.on('click', e => { if (!ed.draw) job(() => addTo([e.latlng.lat, e.latlng.lng], ed.snap)); });
+  let line = null;
+  el.addEventListener('pointerdown', e => { if (!ed.draw || e.button > 0) return; e.preventDefault(); el.setPointerCapture(e.pointerId); const ll = emap.mouseEventToLatLng(e); line = [[ll.lat, ll.lng]]; ed.tmp.setLatLngs(line); });
+  el.addEventListener('pointermove', e => { if (!line) return; const ll = emap.mouseEventToLatLng(e), q = [ll.lat, ll.lng]; if (hv(line[line.length - 1], q) > 15) { line.push(q); ed.tmp.addLatLng(q); } });
+  const end = () => { if (!line) return; const l = line; line = null; ed.tmp.setLatLngs([]); if (l.length > 1 && l.reduce((a, p, i) => a + (i ? hv(l[i - 1], p) : 0), 0) > 50) job(() => addStroke(l)); };
+  el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
+  renderRoute();
+};
+const setDraw = on => { ed.draw = on; const el = $('emap'); if (!emap || !el) return; if (on) { emap.dragging.disable(); el.style.touchAction = 'none'; el.classList.add('drawing'); } else { emap.dragging.enable(); el.style.touchAction = ''; el.classList.remove('drawing'); } $('rmode').textContent = on ? 'Mover el mapa' : 'Dibujar'; $('rmode').setAttribute('aria-pressed', on); $('rhint').textContent = on ? 'Traza la ruta con el dedo. Para mover el mapa, pulsa «Mover el mapa».' : 'Toca el mapa para añadir puntos. Con «Dibujar» trazas con el dedo.'; };
+const gpx = (name, all) => `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Plan ciclista" xmlns="http://www.topografix.com/GPX/1/1">\n<metadata><name>${E.esc(name)}</name></metadata>\n<trk><name>${E.esc(name)}</name><type>cycling</type><trkseg>\n${all.map(p => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}">${p[2] != null ? `<ele>${p[2].toFixed(1)}</ele>` : ''}</trkpt>`).join('\n')}\n</trkseg></trk>\n</gpx>\n`;
+const slug2 = t => (t || 'ruta').normalize('NFD').replace(/[^\w ]/g, '').trim().replace(/ +/g, '-').toLowerCase() || 'ruta';
+const routeData = () => { let segs = ed.segs; const n = segs.reduce((a, s) => a + s.length, 0); if (n > 4000) { const k = Math.ceil(n / 4000); segs = segs.map(s => s.filter((_, i) => i % k === 0 || i === s.length - 1)); } const all = segs.flat(), b = []; let c = 0; for (const s of segs) { c += s.length; b.push(c); } return { la: all.map(p => +p[0].toFixed(6)), lo: all.map(p => +p[1].toFixed(6)), el: all.map(p => p[2] == null ? null : Math.round(p[2] * 10) / 10), b }; };
+V.rutas = s => {
+  if (editing && ed) return `<div class="w"><section class="sec" style="padding-bottom:14px"><div class="row" style="justify-content:space-between"><button class="b s" data-a="rback">← Rutas</button><h1 style="font-size:30px">${ed.id ? 'Editar ruta' : 'Nueva ruta'}</h1></div>
+  <div class="gf" style="margin-top:14px"><div><label for="rnm">Nombre</label><input id="rnm" maxlength="80" value="${esc(ed.name)}" placeholder="Por ejemplo, Navacerrada y Cotos"></div><div><label for="rkd">Tipo</label><select id="rkd">${opt({ road: 'Carretera', btt: 'BTT' }, ed.kind)}</select></div></div>
+  <label class="ck" style="margin-top:12px"><input type="checkbox" id="rsn"${ed.snap ? ' checked' : ''}><span>Ajustar a ${ed.kind === 'btt' ? 'caminos y pistas' : 'carreteras'}. Si lo quitas, va en línea recta entre los puntos.</span></label></section></div>
+  <div class="emw"><div id="emap" aria-label="Mapa para dibujar la ruta"></div><div class="etb w"><button class="b" id="rmode" data-a="rmode" aria-pressed="false">Dibujar</button><button class="b" id="rundo" data-a="rundo">Deshacer</button><button class="b" id="rclose" data-a="rclose">Volver a la salida</button><button class="b s" id="rclear" data-a="rclear">Borrar todo</button><button class="b s" data-a="rloc">Mi ubicación</button></div></div>
+  <div class="w"><p class="mut" id="rhint" style="margin-top:10px">Toca el mapa para añadir puntos. Con «Dibujar» trazas con el dedo.</p><p id="rmsg" role="status" style="font-weight:600;min-height:1.5em"></p><div class="k" id="rst" style="margin:6px 0 14px"></div><div class="ch" id="rpf" hidden><svg role="img" aria-label="Perfil de altitud de la ruta"></svg></div><div id="rcl"></div>
+  <div class="row" style="margin:20px 0"><button class="b p" id="rsave" data-a="rsave">Guardar ruta</button><button class="b" id="rgpx" data-a="rgpx">Descargar GPX</button>${ed.id ? '<button class="b s" data-a="rdel">Borrar ruta</button>' : ''}</div>
+  <p class="mut">El tiempo es una estimación a ritmo de fondo, con tu FTP y tu peso. La altitud viene de un modelo del terreno de 90 m, así que el desnivel real puede variar un poco.</p></div>`;
+  const rs = pick('route').sort((a, b) => (b.date || '') < (a.date || '') ? -1 : 1);
+  return `<div class="w"><section class="sec"><div class="row" style="justify-content:space-between"><h1 style="font-size:clamp(34px,6vw,52px)">Rutas</h1><button class="b p" data-a="rnew">Nueva ruta</button></div>
+  ${rs.length ? `<table style="margin-top:16px"><tbody>${rs.map(x => `<tr><td><b>${esc(x.name || 'Sin nombre')}</b><br><span class="mut">${x.kind === 'btt' ? 'BTT' : 'Carretera'} · ${x.date ? fd(x.date) : ''}</span></td><td class="n">${dec(x.km, 1)} km<br><span class="mut">+${x.up || 0} m</span></td><td class="n"><button class="b s" data-a="ropen" data-v="${esc(x.id.slice(6))}">Abrir</button></td></tr>`).join('')}</tbody></table>` : '<p style="margin-top:12px">Todavía no tienes rutas. Pulsa «Nueva ruta», toca el mapa para marcar por dónde quieres ir o dibuja con el dedo, y verás la distancia, el desnivel y las subidas al momento.</p>'}
+  <p class="mut" style="margin-top:18px">Cada ruta se descarga en GPX. En la app de iGPSPORT se importa desde Rutas para navegar con el BiNavi, y en Garmin Connect, desde Recorridos para el 1030.</p></section></div>`;
 };
 const getTrk = async id => {
   const k = id.slice(5); if (trks[k] !== undefined) return;
@@ -315,7 +437,9 @@ addEventListener('pointermove', hover); addEventListener('pointerdown', hover);
 /* ---------- pintar ---------- */
 let S = null, late = false;
 const draw = () => {
-  if (!ready) return; S = state(); if (!E.ready(S.p)) ui.tab = 'perfil';
+  if (!ready) return; S = state(); if (editing && ed && ed.mounted && $('emap')) return; // el editor de rutas no se repinta entero
+  if (!editing && (emap || ed)) { if (emap) emap.remove(); emap = null; ed = null; }
+  if (!E.ready(S.p)) ui.tab = 'perfil';
   const f = document.activeElement, id = f && main.contains(f) ? f.id : '';
   document.querySelector('nav').innerHTML = '<b>Plan ciclista</b>' + TABS.map(t => `<button data-a="tab" data-v="${t[0]}"${ui.tab === t[0] || (ui.tab === 'salida' && t[0] === (ui.back || 'forma')) ? ' aria-current="page"' : ''}>${t[1]}</button>`).join('');
   if (lmap) { lmap.remove(); lmap = null; }
@@ -336,7 +460,7 @@ let dl = null;
 const saveFile = async (name, data) => {
   try {
     if (dl) { await dl.save({ filename: name, data }); toast('Archivo guardado.'); }
-    else if (localOnly || cloud) { const a = document.createElement('a'), u = URL.createObjectURL(new Blob([data], { type: name.endsWith('.zip') ? 'application/zip' : 'application/json' })); a.href = u; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); toast('Descargado: ' + name); }
+    else if (localOnly || cloud) { const a = document.createElement('a'), u = URL.createObjectURL(new Blob([data], { type: name.endsWith('.zip') ? 'application/zip' : name.endsWith('.gpx') ? 'application/gpx+xml' : 'application/json' })); a.href = u; a.download = name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); toast('Descargado: ' + name); }
     else toast('Aquí no se pueden guardar archivos. Abre la app en el navegador.');
   } catch (e) { if (e.code !== 'declined') toast(e.code === 'host_unavailable' ? 'Esta aplicación no guarda archivos. Abre la página en el navegador.' : 'No se ha podido guardar. Prueba otra vez.'); }
 };
@@ -345,7 +469,7 @@ const files = (q, p) => { const n = q.date + '-' + slug(q.ses.title); return [[n
 
 /* ---------- acciones ---------- */
 const A = {
-  tab: v => { if (v === 'hoy') ui.date = today; if (v === 'plan') ui.week = null; go(v); },
+  tab: v => { if (editing && ed && ed.dirty && !ed.warned) { ed.warned = true; return toast('La ruta no está guardada. Pulsa otra vez para salir sin guardar.'); } editing = false; if (v === 'hoy') ui.date = today; if (v === 'plan') ui.week = null; go(v); },
   go: v => { ui.date = v; clear(['lnote']); draw(); }, open: v => { ui.date = v; clear(['lnote']); go('hoy'); },
   wk: v => { ui.week = v || E.monday(today); draw(); }, jump: v => $(v).scrollIntoView({ behavior: 'smooth' }), all: () => { ui.all = 1; draw(); },
   ck: (v, b) => put('ck-' + today, { ...(D['ck-' + today] || {}), [b.dataset.k]: +v }),
@@ -371,7 +495,16 @@ const A = {
   edit: v => { clear(DRAFT); ui.edit = v; draw(); $('rf').scrollIntoView({ behavior: 'smooth', block: 'center' }); }, cancel: () => { clear(DRAFT); ui.edit = null; draw(); },
   delrace: (v, b) => { if (b.dataset.sure) { const i = ui.edit; ui.edit = null; clear(DRAFT); put(i, null); } else { b.dataset.sure = 1; b.textContent = '¿Borrar del todo?'; } },
   start: () => { const g = i => +$('f-' + i).value, o = { ...prof(), ftp: g('ftp'), weight: g('weight'), hrMax: g('hrMax'), hrRest: g('hrRest'), planStart: E.monday($('f-planStart').value || E.add(today, 7)) }; if (!E.ready(o)) return toast('Faltan datos: FTP, peso, pulso máximo y en reposo.'); ui.date = today; ui.tab = 'hoy'; setP(o); scrollTo(0, 0); },
-  bak: () => saveFile('plan-ciclista-' + today + '.json', JSON.stringify(D))
+  bak: async () => { const o = { ...D }; if (cloud) for (const k of Object.keys(D).filter(x => x.startsWith('route-'))) try { o['rpt-' + k.slice(6)] = await call('docs/rpt-' + k.slice(6)); } catch (e) { /* sin puntos */ } saveFile('plan-ciclista-' + today + '.json', JSON.stringify(o)); },
+  rnew: () => openEditor(null), ropen: v => openEditor(v),
+  rback: () => A.tab('rutas'),
+  rmode: () => setDraw(!ed.draw),
+  rundo: () => job(async () => { ed.segs.pop(); }), rclear: (v, b) => { if (b.dataset.sure) { ed.segs = []; ed.dirty = true; renderRoute(); b.textContent = 'Borrar todo'; delete b.dataset.sure; } else { b.dataset.sure = 1; b.textContent = '¿Seguro?'; } },
+  rclose: () => { const a = rPts(); if (a.length > 1) job(() => addTo([a[0][0], a[0][1]], ed.snap)); },
+  rloc: () => { if (!navigator.geolocation) return toast('Este navegador no da la ubicación.'); navigator.geolocation.getCurrentPosition(p => emap && emap.setView([p.coords.latitude, p.coords.longitude], 13), () => toast('No se ha podido obtener tu ubicación.'), { timeout: 10000 }); },
+  rgpx: () => { const all = rPts(); if (all.length > 1) saveFile(slug2(ed.name) + '.gpx', gpx(ed.name || 'Ruta', all)); },
+  rsave: async () => { await ed.q; const st = ed.st; if (!st) return; ed.name = $('rnm').value.trim(); if (!ed.name) { $('rnm').focus(); return toast('Ponle un nombre a la ruta.'); } const id = ed.id || Date.now().toString(36), d = routeData(); if (JSON.stringify(d).length > 190000) return toast('La ruta es demasiado larga para guardarla.'); put('rpt-' + id, d); put('route-' + id, { name: ed.name, kind: ed.kind, snap: ed.snap, km: Math.round(st.km * 10) / 10, up: st.up || 0, date: today }); ed.id = id; ed.dirty = false; ed.warned = false; toast('Ruta guardada.'); },
+  rdel: (v, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Borrar la ruta? Pulsa otra vez'; return; } put('rpt-' + ed.id, null); put('route-' + ed.id, null); editing = false; ed = null; go('rutas'); },
 };
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (b) A[b.dataset.a](b.dataset.v, b); });
 document.addEventListener('toggle', e => { if (e.target.id) ui.open[e.target.id] = e.target.open; }, true);
@@ -381,6 +514,9 @@ main.addEventListener('change', async e => {
   const t = e.target, i = t.id, k = i.slice(2);
   if (i === 'lv') $('lp').type = t.checked ? 'text' : 'password';
   else if (i === 'pain') put('ck-' + today, { ...(D['ck-' + today] || {}), pain: +t.value });
+  else if (i === 'rnm' && ed) { ed.name = t.value; ed.dirty = true; }
+  else if (i === 'rkd' && ed) { ed.kind = t.value; ed.dirty = true; t.closest('section').querySelector('#rsn + span').textContent = `Ajustar a ${ed.kind === 'btt' ? 'caminos y pistas' : 'carreteras'}. Si lo quitas, va en línea recta entre los puntos.`; renderRoute(); }
+  else if (i === 'rsn' && ed) { ed.snap = t.checked; }
   else if (i === 'flag') put('ck-' + today, { ...(D['ck-' + today] || {}), flag: t.checked });
   else if (i === 'rpe') put('log-' + ui.date, { ...D['log-' + ui.date], rpe: +t.value || null });
   else if (i === 'lnote') { clear(['lnote']); put('log-' + ui.date, { ...D['log-' + ui.date], note: t.value }); }
@@ -391,7 +527,7 @@ main.addEventListener('change', async e => {
     else { const v = parseFloat(t.value), [a, b] = LIM[k]; if (k === 'weightGoal' && !t.value) setP({ weightGoal: null }); else if (v >= a && v <= b) setP({ [k]: v, ...(k === 'ftp' ? { ftpDate: today } : {}) }); else toast(`Ese valor no parece correcto (entre ${a} y ${b}).`); }
   }
   else if (i === 'ff') await load([...t.files]);
-  else if (i === 'rest') { try { const o = JSON.parse(await t.files[0].text()), ks = Object.keys(o).filter(x => /^(profile|(race|ov|ck|log|ride|test|meta)-[\w-]+)$/.test(x) && o[x] && typeof o[x] === 'object'); if (!ks.length) throw 0; await restore(o, ks); } catch (x) { if (!x || !x.login) toast(x && x.message && !(x instanceof SyntaxError) ? 'No se ha completado: ' + x.message + ' Vuelve a intentarlo.' : 'Ese archivo no es una copia de esta app.'); } }
+  else if (i === 'rest') { try { const o = JSON.parse(await t.files[0].text()), ks = Object.keys(o).filter(x => /^(profile|(race|ov|ck|log|ride|route|rpt|test|meta)-[\w-]+)$/.test(x) && o[x] && typeof o[x] === 'object'); if (!ks.length) throw 0; await restore(o, ks); } catch (x) { if (!x || !x.login) toast(x && x.message && !(x instanceof SyntaxError) ? 'No se ha completado: ' + x.message + ' Vuelve a intentarlo.' : 'Ese archivo no es una copia de esta app.'); } }
 });
 main.addEventListener('submit', async e => { e.preventDefault(); if (e.target.id === 'lf') { try { await call('login', 'POST', { password: $('lp').value }); main.innerHTML = '<div class="w sec"><p>Cargando tu plan…</p></div>'; await refresh(); pull(true); } catch (x) { if ($('le')) $('le').textContent = x.message; else login(x.message); } return; } if (e.target.id !== 'rf') return; const g = i => $(i).value.trim(), id = ui.edit || 'race-' + Date.now().toString(36); const o = { name: g('rn'), date: g('rd'), type: g('rt'), pri: g('rp'), dur: +g('rm') || 90, km: +g('rk') || null, up: +g('ru') || null }; ui.edit = null; clear(DRAFT); put(id, o); toast('Guardada. El plan ya la tiene en cuenta.'); });
 /* copia de seguridad: en bloques, para que quepan años de salidas */
