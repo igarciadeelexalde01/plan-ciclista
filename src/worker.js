@@ -27,6 +27,7 @@ export class Datos extends DurableObject {
   poner(id, data) { this.ctx.storage.sql.exec('INSERT INTO docs (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data', id, data); }
   ponerVarios(l) { this.ctx.storage.transactionSync(() => l.forEach(([id, data]) => this.poner(id, data))); }
   uno(id) { const r = this.ctx.storage.sql.exec('SELECT data FROM docs WHERE id = ?', id).toArray()[0]; return r ? r.data : null; }
+  borrarVarios(ids) { this.ctx.storage.transactionSync(() => ids.forEach(id => this.borrar(id))); }
   borrar(id) { this.ctx.storage.sql.exec('DELETE FROM docs WHERE id = ?', id); }
   /* 8 intentos por IP cada 15 minutos. Se cuenta antes de comprobar la contraseña. */
   intento(ip) {
@@ -76,6 +77,11 @@ async function api(req, env, url) {
     /* los datos ya son JSON válido: se unen sin volver a interpretarlos, para gastar poca CPU */
     const desde = (url.searchParams.get('desde') || '').slice(0, 80), pg = await db.pagina(desde, 400); // por páginas: con miles de salidas no cabe en una
     return new Response(`{"docs":{${pg.t}},"next":${JSON.stringify(pg.next)},"intervals":${!!env.INTERVALS_API_KEY}}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+  }
+  if (ruta === '/api/docs/borrar' && m === 'POST') { // borrar en bloque, hasta 500 por petición
+    const b = await req.json().catch(() => null), ids = b && Array.isArray(b.ids) ? b.ids : [];
+    if (!ids.length || ids.length > 500 || !ids.every(i => typeof i === 'string' && DOC.test(i) && i !== 'profile')) return json({ error: 'Datos no válidos.' }, 400);
+    await db.borrarVarios(ids); return json({ ok: true, n: ids.length });
   }
   if (ruta === '/api/docs' && m === 'POST') { // recuperar una copia, hasta 100 datos por petición
     const b = await req.json().catch(() => null), l = b && b.docs && typeof b.docs === 'object' ? Object.entries(b.docs).map(([k, v]) => [k, v && typeof v === 'object' && !Array.isArray(v) ? JSON.stringify(v) : '']) : [];
