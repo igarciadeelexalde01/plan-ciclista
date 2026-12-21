@@ -19,7 +19,11 @@ export class Datos extends DurableObject {
     super(ctx, env);
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS fallos (ip TEXT PRIMARY KEY, n INTEGER NOT NULL, hasta INTEGER NOT NULL);');
   }
-  todos() { return this.ctx.storage.sql.exec('SELECT id, data FROM docs').toArray(); }
+  /* una página de datos, sin curvas (trk-) ni trazados de rutas (rpt-), ya como texto JSON */
+  pagina(desde, n) {
+    const rows = this.ctx.storage.sql.exec("SELECT id, data FROM docs WHERE id > ? AND id NOT LIKE 'trk-%' AND id NOT LIKE 'rpt-%' ORDER BY id LIMIT ?", desde, n).toArray();
+    return { t: rows.map(d => JSON.stringify(d.id) + ':' + d.data).join(','), next: rows.length === n ? rows[rows.length - 1].id : null };
+  }
   poner(id, data) { this.ctx.storage.sql.exec('INSERT INTO docs (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data', id, data); }
   ponerVarios(l) { this.ctx.storage.transactionSync(() => l.forEach(([id, data]) => this.poner(id, data))); }
   uno(id) { const r = this.ctx.storage.sql.exec('SELECT data FROM docs WHERE id = ?', id).toArray()[0]; return r ? r.data : null; }
@@ -70,8 +74,8 @@ async function api(req, env, url) {
 
   if (ruta === '/api/docs' && m === 'GET') {
     /* los datos ya son JSON válido: se unen sin volver a interpretarlos, para gastar poca CPU */
-    const t = (await db.todos()).filter(d => !/^(trk|rpt)-/.test(d.id)).map(d => JSON.stringify(d.id) + ':' + d.data).join(','); // las curvas se piden una a una
-    return new Response(`{"docs":{${t}},"intervals":${!!env.INTERVALS_API_KEY}}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+    const desde = (url.searchParams.get('desde') || '').slice(0, 80), pg = await db.pagina(desde, 400); // por páginas: con miles de salidas no cabe en una
+    return new Response(`{"docs":{${pg.t}},"next":${JSON.stringify(pg.next)},"intervals":${!!env.INTERVALS_API_KEY}}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
   }
   if (ruta === '/api/docs' && m === 'POST') { // recuperar una copia, hasta 100 datos por petición
     const b = await req.json().catch(() => null), l = b && b.docs && typeof b.docs === 'object' ? Object.entries(b.docs).map(([k, v]) => [k, v && typeof v === 'object' && !Array.isArray(v) ? JSON.stringify(v) : '']) : [];
@@ -152,6 +156,6 @@ export default {
     const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', SEARCH_URL: env0.SEARCH_URL || 'https://nominatim.openstreetmap.org', APP_PASSWORD: limpio(env0.APP_PASSWORD), INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
-    try { return await api(req, env, url); } catch (e) { return json({ error: e.intervals ? e.message : 'Error del servidor.' }, e.intervals ? 502 : 500); }
+    try { return await api(req, env, url); } catch (e) { return json({ error: e.intervals ? e.message : 'Error del servidor: ' + String(e && e.message || e).slice(0, 160) }, e.intervals ? 502 : 500); }
   }
 };
