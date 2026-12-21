@@ -446,6 +446,43 @@ E.review = (r, q, rides, p) => {
   }
   return out;
 };
+/* GPX y TCX (exportaciones de Strava, Garmin y otros): se pasan al mismo formato que un .FIT */
+const tag = (s, re) => { const m = re.exec(s); return m ? m[1] : null; };
+const toRec = (pts) => { // pts: {t, la, lo, al, d, p, h, c}
+  const out = []; let dist = 0, prev = null;
+  for (const q of pts) {
+    if (!isFinite(q.t)) continue;
+    if (q.d == null && prev && q.la != null && prev.la != null) dist += hav(prev.la, prev.lo, q.la, q.lo); else if (q.d != null) dist = q.d;
+    if (q.la != null) prev = q;
+    const r = { 253: Math.round(q.t / 1000) - 631065600, 5: Math.round(dist * 100) };
+    if (q.la != null) { r[0] = Math.round(q.la * 2147483648 / 180); r[1] = Math.round(q.lo * 2147483648 / 180); }
+    if (q.al != null) r[78] = Math.round((q.al + 500) * 5);
+    if (q.p != null) r[7] = Math.round(q.p); if (q.h != null) r[3] = Math.round(q.h); if (q.c != null) r[4] = Math.round(q.c);
+    out.push(r);
+  }
+  if (out.length < 10) throw Error('El archivo no tiene datos de recorrido con hora');
+  return { rec: out, ses: [] };
+};
+const num = v => v == null || v === '' ? null : +v;
+E.parseGPX = s => {
+  const pts = []; const re = /<trkpt\b([^>]*?)(?:\/>|>([\s\S]*?)<\/trkpt>)/g; let m;
+  while ((m = re.exec(s))) { const a = m[1], b = m[2] || '', t = tag(b, /<time>([^<]+)<\/time>/);
+    pts.push({ t: t ? Date.parse(t) : NaN, la: num(tag(a, /lat="([^"]+)"/)), lo: num(tag(a, /lon="([^"]+)"/)), al: num(tag(b, /<ele>([^<]+)<\/ele>/)), p: num(tag(b, /<(?:\w+:)?(?:power|PowerInWatts)>([\d.]+)</)), h: num(tag(b, /<(?:\w+:)?hr>([\d.]+)</)), c: num(tag(b, /<(?:\w+:)?cad>([\d.]+)</)) }); }
+  const o = toRec(pts); o.sport = tag(s, /<trk>[\s\S]*?<type>([^<]*)<\/type>/) || ''; return o;
+};
+E.parseTCX = s => {
+  const pts = []; const re = /<Trackpoint>([\s\S]*?)<\/Trackpoint>/g; let m;
+  while ((m = re.exec(s))) { const b = m[1], t = tag(b, /<Time>([^<]+)<\/Time>/);
+    pts.push({ t: t ? Date.parse(t) : NaN, la: num(tag(b, /<LatitudeDegrees>([^<]+)</)), lo: num(tag(b, /<LongitudeDegrees>([^<]+)</)), al: num(tag(b, /<AltitudeMeters>([^<]+)</)), d: num(tag(b, /<DistanceMeters>([^<]+)</)), p: num(tag(b, /<(?:\w+:)?Watts>([\d.]+)</)), h: num(tag(b, /<HeartRateBpm[^>]*>\s*<Value>([\d.]+)</)), c: num(tag(b, /<Cadence>([\d.]+)</)) }); }
+  const o = toRec(pts); o.sport = tag(s, /<Activity Sport="([^"]+)"/) || ''; return o;
+};
+/* ¿es de bici? FIT: deporte 2. GPX/TCX: texto o número de tipo de Strava (1 bici, 9 correr, 10 andar...) */
+E.isBike = (o) => {
+  if (o.ses && o.ses[0] && o.ses[0][5] != null) return o.ses[0][5] === 2;
+  const t = String(o.sport || '').trim().toLowerCase(); if (!t) return null;
+  if (/^\d+$/.test(t)) return t === '1' || t === '17' ? true : null;
+  return /bik|cycl|ride|bici|cicl|mtb|gravel/.test(t) ? true : /run|walk|hik|swim|corr|cami|nada|sender/.test(t) ? false : null;
+};
 root.Engine = E;
 if (typeof module !== 'undefined') module.exports = E;
 })(typeof window !== 'undefined' ? window : globalThis);
