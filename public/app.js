@@ -6,7 +6,7 @@ const fd = (s, long) => { const [, m, d] = s.split('-').map(Number); return (lon
 const hm = m => m >= 60 ? Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + String(m % 60).padStart(2, '0') : '') : m + ' min';
 const dec = (x, n = 1) => x == null || !isFinite(x) ? '–' : x.toFixed(n).replace('.', ',');
 const RT = { xco: 'BTT: XCO', xcm: 'BTT: maratón', ruta: 'Carretera en línea', cri: 'Contrarreloj', marcha: 'Marcha' };
-const TABS = [['hoy', 'Hoy'], ['plan', 'Plan'], ['forma', 'Forma'], ['rutas', 'Rutas'], ['carreras', 'Carreras'], ['perfil', 'Perfil']];
+const TABS = [['hoy', 'Hoy'], ['plan', 'Plan'], ['forma', 'Forma'], ['ano', 'Año'], ['rutas', 'Rutas'], ['carreras', 'Carreras'], ['perfil', 'Perfil']];
 
 /* ---------- datos ---------- */
 let D = {}, col = null, localOnly = false, ready = false, cloud = null; // cloud: servidor propio en Cloudflare
@@ -140,7 +140,7 @@ V.plan = s => {
   const sea = Array.from({ length: 12 }, (_, i) => { const m = E.add(first, i * 7), x = E.week(s, m); return { m, h: x.reduce((a, y) => a + y.ses.min, 0) / 60, r: x.some(y => y.race) }; }), mx = Math.max(...sea.map(x => x.h), 1);
   const hard = wk.filter((x, i) => i && x.ses.hard && wk[i - 1].ses.hard);
   return `<div class="w"><section class="sec"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><button class="b" data-a="wk" data-v="${E.add(mon, -7)}" aria-label="Semana anterior">←</button><h1 style="font-size:clamp(28px,5vw,44px);text-align:center">${ph[0]}</h1><button class="b" data-a="wk" data-v="${E.add(mon, 7)}" aria-label="Semana siguiente">→</button></div>
-  <p style="text-align:center;margin:8px auto 16px">${fd(mon)} a ${fd(E.add(mon, 6))}. ${ph[1]}<br><b>${hm(min)} de bici, carga ${tss}</b></p>
+  <p style="text-align:center;margin:8px auto 16px">${fd(mon)} a ${fd(E.add(mon, 6))}. ${ph[1]}<br><b>${hm(min)} de bici, carga ${tss}</b>${(() => { const g = goals().week; if (!g) return ''; const k = s.rides.filter(r => r.date >= mon && r.date <= E.add(mon, 6)).reduce((a, r) => a + (r.km || 0), 0); return `<br>Hechos ${dec(k, 0)} de ${g} km de tu objetivo semanal`; })()}</p>
   ${hard.length ? `<div class="note"><p>Tienes sesiones duras en días seguidos (${hard.map(x => fd(x.date)).join(', ')}). Mejor deja un día suave entre ellas.</p></div>` : ''}
   ${wk.map(x => { const l = s.logs[x.date], r = s.rides.some(y => y.date === x.date); return `<button class="d${x.date === today ? ' now' : ''}" data-a="open" data-v="${x.date}"><span class="big">${fd(x.date).replace(' ', '<br>')}</span><span class="sv" style="color:var(--c1)">${x.ses.steps.length ? svg(x.ses.steps, 'currentColor') : ''}</span><span class="x"><b>${esc(x.ses.title)}</b>${x.race ? ' · prioridad ' + x.race.pri : ''}${x.gym ? `<br><span class="mut">${x.gym === 'core' ? 'Más core' : 'Más gimnasio'}</span>` : ''}${x.ind ? '<br><span class="mut">En rodillo</span>' : ''}${x.moved ? '<br><span class="mut">Cambiada por ti</span>' : ''}</span><span class="n">${x.ses.min ? hm(x.ses.min) : ''}<br><span class="mut">${r || l && l.done ? 'Hecha' : l ? 'No hecha' : ''}</span></span></button>`; }).join('')}
   <div class="row" style="margin-top:16px">${cloud && cloud.intervals ? '<button class="b p" data-a="send">Enviar a Intervals</button>' : '<button class="b p" data-a="jsonw">Semana para Intervals</button>'}<button class="b" data-a="zipw">Archivos .ZWO y .FIT (.zip)</button><button class="b s" data-a="wk" data-v="">Volver a la semana actual</button></div></section>
@@ -160,6 +160,78 @@ V.forma = s => {
   <section class="sec g2"><div><h2>Apuntar un test</h2><p>FTP estimado: 95 % de los 20 minutos, hechos después de los 5 a tope.</p><div class="gf"><div><label for="t5">5 min <small>vatios</small></label><input id="t5" type="number" inputmode="numeric" min="80" max="700"></div><div><label for="t20">20 min <small>vatios</small></label><input id="t20" type="number" inputmode="numeric" min="80" max="600"></div></div><p style="margin-top:12px"><button class="b" data-a="test">Guardar y actualizar zonas</button></p>${pick('test').length ? `<table><tbody>${pick('test').sort((a, b) => b.date < a.date ? -1 : 1).map(t => `<tr><td>${fd(t.date)}</td><td class="n">${t.b5 ? t.b5 + ' W en 5 min' : ''}</td><td class="n">FTP ${t.ftp} W</td></tr>`).join('')}</tbody></table>` : ''}</div>
   <div><h2>Salidas</h2>${rs.length ? `<table><tbody>${rs.slice(0, ui.all ? 999 : 10).map(r => rowRide(r, 1)).join('')}</tbody></table>${rs.length > 10 && !ui.all ? '<button class="b s" data-a="all" style="margin-top:10px">Ver todas</button>' : ''}` : '<p>Todavía no hay ninguna. Empieza por las de las últimas semanas.</p>'}</div></section></div>`;
 };
+/* ---------- resumen anual ---------- */
+const goals = () => ({ week: 0, years: {}, ...(D['meta-goals'] || {}) });
+const MES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
+const doy = d => E.diff(d, d.slice(0, 4) + '-01-01');
+/* forma (CTL a 42 días) de todo el historial: máximo de cada año */
+const ctlPeaks = rides => {
+  const t = {}; rides.forEach(r => t[r.date] = (t[r.date] || 0) + (r.tss || 0)); const ds = Object.keys(t).sort(), out = {};
+  if (!ds.length) return out; let c = 0;
+  for (let d = ds[0]; d <= today; d = E.add(d, 1)) { c += ((t[d] || 0) - c) / 42; const y = d.slice(0, 4); if (!out[y] || c > out[y].v) out[y] = { v: c, d }; }
+  return out;
+};
+const yearAgg = (rides, y, cut) => {
+  const r = rides.filter(x => x.date.startsWith(y) && (!cut || x.date.slice(5) <= cut)), S0 = k => r.reduce((a, x) => a + (x[k] || 0), 0), mx = k => r.reduce((a, x) => (x[k] || 0) > (a ? a[k] || 0 : 0) ? x : a, null);
+  const tests = pick('test').filter(t => t.date.startsWith(y) && (!cut || t.date.slice(5) <= cut)), b20 = mx('b1200'), b60 = mx('b3600');
+  const fe = Math.max(b20 ? Math.round(b20.b1200 * .95) : 0, b60 ? b60.b3600 : 0, ...tests.map(t => t.ftp || 0));
+  const cl = r.flatMap(x => (x.climbs || []).filter(c => c.t >= 180).map(c => ({ ...c, date: x.date })));
+  const vam = cl.reduce((a, c) => c.vam > (a ? a.vam : 0) ? c : a, null);
+  const months = MES.map((_, i) => r.filter(x => +x.date.slice(5, 7) === i + 1).reduce((a, x) => a + (x.km || 0), 0));
+  return { y, n: r.length, km: S0('km'), h: S0('sec') / 3600, up: S0('up'), tss: S0('tss'), kj: S0('kj'), months, fe: fe || null, best: Object.fromEntries(['b15', 'b60', 'b300', 'b1200', 'b3600'].map(k => [k, mx(k)])), climbs: cl.length, vam, longest: mx('km') };
+};
+const cumKm = (rides, y, stop) => { const a = new Array(366).fill(0); rides.filter(x => x.date.startsWith(y)).forEach(x => { const i = doy(x.date); if (i >= 0 && i < 366) a[i] += x.km || 0; }); let c = 0; const n = stop != null ? stop + 1 : 366; return a.slice(0, n).map(v => c += v); };
+const pct = (a, b) => b ? Math.round((a - b) / b * 100) : null;
+const delta = (a, b, inv) => { const p = pct(a, b); if (p == null || !isFinite(p)) return '<span class="mut">–</span>'; const good = inv ? p < 0 : p > 0; return `<span class="${p === 0 ? 'mut' : good ? 'up' : 'dn'}">${p > 0 ? '+' : ''}${p} %</span>`; };
+V.ano = s => {
+  const p = s.p, rs = s.rides, years = [...new Set([...rs.map(r => r.date.slice(0, 4)), today.slice(0, 4)])].sort().reverse();
+  const y = ui.year && years.includes(ui.year) ? ui.year : years[0], prev = String(+y - 1), cy = ui.cmp === '' ? '' : ui.cmp && years.includes(ui.cmp) && ui.cmp !== y ? ui.cmp : years.includes(prev) ? prev : '';
+  const isNow = y === today.slice(0, 4), cut = isNow ? today.slice(5) : null, A = yearAgg(rs, y), Bf = cy && yearAgg(rs, cy), B = cy && (cut ? yearAgg(rs, cy, cut) : Bf), pk = ctlPeaks(rs), g = goals(), gy = g.years[y] || 0;
+  const days = isNow ? doy(today) + 1 : 365 + (+y % 4 === 0 ? 1 : 0), proj = isNow && days > 14 ? A.km / days * (365 + (+y % 4 === 0 ? 1 : 0)) : null, left = isNow ? 365 - doy(today) : 0, need = gy && isNow ? Math.max(0, gy - A.km) / Math.max(1, left / 7) : null;
+  const nf = v => Math.round(v).toLocaleString('es-ES'), first = yy => rs.filter(r => r.date.startsWith(yy)).map(r => r.date).sort()[0], part = yy => { const f0 = first(yy); return f0 && f0.slice(5) > '01-31' ? f0 : null; };
+  const fig = [[nf(A.km) + ' km', 'distancia', A.km, B && B.km], [dec(A.h, 0) + ' h', 'tiempo', A.h, B && B.h], [dec(A.up / 1000, 1).replace(',0', '') + ' km', 'de desnivel', A.up, B && B.up], [A.n, 'salidas', A.n, B && B.n], [Math.round(A.tss).toLocaleString('es-ES'), 'carga total (TSS)', A.tss, B && B.tss]];
+  const wk = Array.from({ length: 12 }, (_, i) => { const m = E.add(E.monday(today), -7 * (11 - i)); return { m, km: rs.filter(r => r.date >= m && r.date <= E.add(m, 6)).reduce((a, r) => a + (r.km || 0), 0) }; }), wmax = Math.max(g.week * 1.25 || 0, ...wk.map(x => x.km), 1);
+  const mmax = Math.max(1, ...A.months, ...(Bf ? Bf.months : [])), K = [['b15', '15 s'], ['b60', '1 min'], ['b300', '5 min'], ['b1200', '20 min'], ['b3600', '60 min']];
+  const perf = [['FTP estimado', A.fe, B && B.fe, ' W'], ...K.map(([k, n]) => [`Mejor ${n}`, A.best[k] && A.best[k][k], B && B.best[k] && B.best[k][k], ' W', A.best[k] && A.best[k].date]), ['Forma máxima (CTL)', pk[y] && Math.round(pk[y].v), cy && pk[cy] && Math.round(pk[cy].v), '', pk[y] && pk[y].d], ['Mejor VAM en subida', A.vam && A.vam.vam, B && B.vam && B.vam.vam, ' m/h', A.vam && A.vam.date], ['Subidas de más de 1 km al 5 %', A.climbs, B && B.climbs, ''], ['Salida más larga', A.longest && Math.round(A.longest.km), B && B.longest && Math.round(B.longest.km), ' km', A.longest && A.longest.date]];
+  const wkg = (v, u) => u === ' W' && v ? `<br><span class="mut">${dec(v / p.weight, 2)} W/kg</span>` : '';
+  return `<div class="w"><section class="sec"><div class="row" style="justify-content:space-between;align-items:end">
+  <h1 style="font-size:clamp(34px,6vw,52px)">${isNow ? 'Tu año' : 'Tu ' + y}</h1>
+  <div class="row" style="flex-wrap:nowrap"><div><label for="ay">Año</label><select id="ay">${years.map(v => `<option${v === y ? ' selected' : ''}>${v}</option>`).join('')}</select></div><div><label for="ac">Comparar con</label><select id="ac"><option value="">Ninguno</option>${years.filter(v => v !== y).map(v => `<option${v === cy ? ' selected' : ''}>${v}</option>`).join('')}</select></div></div></div>
+  ${B && cut ? `<p class="mut" style="margin-top:10px">Comparado con ${cy} hasta el mismo día, ${fd(today).slice(4)}.</p>` : ''}${[y, cy].filter(v => v && part(v)).map(v => `<p class="mut" style="margin-top:6px">En ${v} solo hay salidas desde el ${fd(part(v)).slice(4)}: la comparación no es completa. Trae tu historial desde Forma.</p>`).join('')}
+  <div class="k yk" style="margin:16px 0">${fig.map(f => `<div><span class="big">${f[0]}</span>${f[1]}${B ? `<br>${delta(f[2], f[3])} <span class="mut">vs ${cy}</span>` : ''}</div>`).join('')}</div>
+  ${gy ? `<div class="gbar"><div class="row" style="justify-content:space-between"><b>Objetivo ${y}: ${gy.toLocaleString('es-ES')} km</b><span>${Math.round(A.km / gy * 100)} %</span></div><div class="zt" style="height:18px;margin:6px 0"><i style="width:${Math.min(100, A.km / gy * 100).toFixed(1)}%;opacity:1"></i></div>${isNow ? `<p>${proj ? `A este ritmo acabarás el año con unos <b>${Math.round(proj).toLocaleString('es-ES')} km</b>. ` : ''}${A.km >= gy ? '<b>Objetivo cumplido.</b>' : `Te faltan ${Math.round(gy - A.km).toLocaleString('es-ES')} km: unos <b>${Math.round(need)} km por semana</b> hasta el 31 de diciembre.`}</p>` : `<p>${A.km >= gy ? '<b>Objetivo cumplido.</b>' : `Te quedaste a ${Math.round(gy - A.km).toLocaleString('es-ES')} km.`}</p>`}</div>` : ''}
+  <h2 style="margin-top:22px">Kilómetros acumulados</h2><p class="lg mut"><span><i style="background:var(--c1)"></i>${y}</span>${cy ? `<span><i style="background:var(--c2)"></i>${cy}</span>` : ''}${gy ? `<span><i style="background:var(--mut)"></i>Ritmo del objetivo</span>` : ''}</p>
+  <div class="ch" id="ych"><svg role="img" aria-label="Kilómetros acumulados a lo largo del año"></svg><div class="tip" id="ytip" hidden></div></div></section>
+  <section class="sec g2"><div><h2>Por meses</h2><div class="mb">${MES.map((m, i) => `<div class="mr"><span>${m}</span><span class="mt"><i style="width:${(A.months[i] / mmax * 100).toFixed(1)}%;background:var(--c1)"></i>${Bf ? `<i style="width:${(Bf.months[i] / mmax * 100).toFixed(1)}%;background:var(--c2)"></i>` : ''}</span><span class="n">${A.months[i] ? dec(A.months[i], 0) : '–'}${Bf ? `<br><span class="mut">${Bf.months[i] ? dec(Bf.months[i], 0) : '–'}</span>` : ''}</span></div>`).join('')}</div></div>
+  <div><h2>Últimas 12 semanas</h2>${g.week ? `<p>Objetivo: <b>${g.week} km por semana</b>. Cumplido ${wk.filter(x => x.km >= g.week).length} de 12.</p>` : '<p class="mut">Pon un objetivo semanal más abajo para ver si lo cumples.</p>'}<div class="mb">${wk.map(x => `<div class="mr"><span>${fd(x.m).slice(4)}</span><span class="mt"><i style="width:${(x.km / wmax * 100).toFixed(1)}%;background:var(--c1);opacity:${g.week && x.km < g.week ? .45 : 1}"></i>${g.week ? `<b class="gl" style="left:${(g.week / wmax * 100).toFixed(1)}%"></b>` : ''}</span><span class="n">${dec(x.km, 0)}</span></div>`).join('')}</div></div></section>
+  <section class="sec"><h2>Rendimiento</h2><div class="scroll"><table><thead><tr><th>Parámetro</th><th class="n">${y}</th>${cy ? `<th class="n">${cy}${cut ? ', a esta fecha' : ''}</th><th class="n">Cambio</th>` : ''}</tr></thead><tbody>${perf.map(f => `<tr><td>${f[0]}${f[4] ? `<br><span class="mut">${fd(f[4])}</span>` : ''}</td><td class="n">${f[1] ? f[1] + f[3] + wkg(f[1], f[3]) : '–'}</td>${cy ? `<td class="n">${f[2] ? f[2] + f[3] + wkg(f[2], f[3]) : '–'}</td><td class="n">${delta(f[1] || 0, f[2] || 0)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+  <p class="mut" style="margin-top:10px">Solo cuentan las salidas guardadas en la app. Para comparar años, trae tu historial desde Forma. Los W/kg usan tu peso actual.</p></section>
+  <section class="sec"><h2>Objetivos</h2><div class="gf"><div><label for="gyk">Kilómetros en ${y}</label><input id="gyk" type="number" inputmode="numeric" min="0" max="100000" step="100" value="${gy || ''}" placeholder="Por ejemplo, 12000"></div><div><label for="gwk">Kilómetros por semana</label><input id="gwk" type="number" inputmode="numeric" min="0" max="3000" step="10" value="${g.week || ''}" placeholder="Por ejemplo, 300"></div></div>
+  ${isNow && !gy && A.km ? `<p class="mut" style="margin-top:10px">A tu ritmo actual harías unos ${Math.round((proj || 0) / 500) * 500 || '–'} km este año.</p>` : ''}<p class="mut" style="margin-top:10px">Se guardan al salir de cada casilla. Déjala vacía para quitar el objetivo.</p></section></div>`;
+};
+let ypts = null;
+const yearChart = () => {
+  const el = $('ych'); if (!el || !S) return; const svg = el.querySelector('svg'), w = svg.clientWidth, h = 260, L = 52, R = 14, T = 16, B = 26;
+  const years = [...new Set([...S.rides.map(r => r.date.slice(0, 4)), today.slice(0, 4)])].sort().reverse(), y = ui.year && years.includes(ui.year) ? ui.year : years[0], prev = String(+y - 1), cy = ui.cmp === '' ? '' : ui.cmp && years.includes(ui.cmp) && ui.cmp !== y ? ui.cmp : years.includes(prev) ? prev : '';
+  const isNow = y === today.slice(0, 4), a = cumKm(S.rides, y, isNow ? doy(today) : null), b = cy ? cumKm(S.rides, cy) : null, gy = goals().years[y] || 0;
+  const mx = Math.max(gy, a[a.length - 1] || 0, b ? b[b.length - 1] : 0, 100), st = [500, 1000, 2000, 2500, 5000, 10000].find(x => mx / x <= 5) || 10000, top = Math.ceil(mx / st) * st;
+  const X = i => L + i / 365 * (w - L - R), Y = v => T + (1 - v / top) * (h - T - B), line = (arr, c, dash) => `<path d="${arr.map((v, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(v).toFixed(1)).join('')}" fill="none" stroke="${c}" stroke-width="2" ${dash ? 'stroke-dasharray="6 5"' : ''}/>`;
+  let g = ''; for (let v = 0; v <= top; v += st) g += `<line x1="${L}" x2="${w - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v.toLocaleString('es-ES')}</text>`;
+  MES.forEach((m, i) => { const d = doy(`${y}-${String(i + 1).padStart(2, '0')}-01`); if (w > 500 || i % 2 === 0) g += `<text x="${X(d + 15)}" y="${h - 6}" text-anchor="middle">${m}</text>`; });
+  const lab = (arr, c, t) => arr.length ? `<text x="${Math.min(X(arr.length - 1) + 6, w - R - 30)}" y="${Math.max(14, Y(arr[arr.length - 1]) - 6)}" fill="${c}" font-weight="700">${t}</text>` : '';
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`); svg.style.height = h + 'px';
+  svg.innerHTML = `<g font-size="13" fill="var(--mut)">${g}</g>${gy ? `<line x1="${X(0)}" y1="${Y(0)}" x2="${X(365)}" y2="${Y(gy)}" stroke="var(--mut)" stroke-width="1.5" stroke-dasharray="6 5"/>` : ''}${b ? line(b, 'var(--c2)') : ''}${line(a, 'var(--c1)')}<g font-size="13">${b ? lab(b, 'var(--c2)', cy) : ''}${lab(a, 'var(--c1)', y)}</g><line id="ycx" y1="${T}" y2="${h - B}" stroke="var(--ink)" visibility="hidden"/>`;
+  ypts = { a, b, y, cy, gy, X, L, R, w };
+};
+const yearHover = e => {
+  const t = $('ytip'), c = e.target.closest && e.target.closest('#ych'), x = $('ycx'); if (!t) return;
+  if (!c || !ypts) { t.hidden = true; x && x.setAttribute('visibility', 'hidden'); return; }
+  const rc = c.getBoundingClientRect(), i = Math.max(0, Math.min(365, Math.round((e.clientX - rc.left - ypts.L) / (ypts.w - ypts.L - ypts.R) * 365))), d = E.add(ypts.y + '-01-01', i);
+  t.textContent = `${fd(d).slice(4)}: ${i < ypts.a.length ? dec(ypts.a[i], 0) + ' km' : '–'}${ypts.b ? ` · ${ypts.cy}: ${dec(ypts.b[Math.min(i, ypts.b.length - 1)], 0)} km` : ''}${ypts.gy ? ` · objetivo ${dec(ypts.gy * (i + 1) / 365, 0)} km` : ''}`;
+  t.hidden = false; t.style.left = Math.max(0, Math.min(ypts.X(i) - t.offsetWidth / 2, ypts.w - t.offsetWidth)) + 'px'; x.setAttribute('x1', ypts.X(i)); x.setAttribute('x2', ypts.X(i)); x.setAttribute('visibility', 'visible');
+};
+addEventListener('pointermove', yearHover); addEventListener('pointerdown', yearHover);
+
 V.carreras = s => {
   const rs = s.races.sort((a, b) => a.date < b.date ? -1 : 1), up = rs.filter(r => r.date >= today), old = rs.filter(r => r.date < today), e = ui.edit && D[ui.edit] || {};
   const li = r => { const n = E.diff(r.date, today); return `<tr><td><b>${esc(r.name)}</b><br><span class="mut">${fd(r.date)} · ${RT[r.type] || ''}${r.km ? ' · ' + esc(r.km) + ' km' : ''}</span></td><td class="n"><b>${r.pri}</b><br><span class="mut">${n > 0 ? 'en ' + n + (n === 1 ? ' día' : ' días') : n === 0 ? 'hoy' : ''}</span></td><td class="n"><button class="b s" data-a="edit" data-v="${esc(r.id)}">Editar</button></td></tr>`; };
@@ -526,7 +598,7 @@ const rideHover = e => {
   for (const q of tpts) { const x = q.el.querySelector('.cx'); x.setAttribute('x1', q.X(i)); x.setAttribute('x2', q.X(i)); x.setAttribute('visibility', 'visible'); }
 };
 addEventListener('pointermove', rideHover); addEventListener('pointerdown', rideHover);
-const ro2 = new ResizeObserver(() => { rideChart(); elChart(); climbCharts(); });
+const ro2 = new ResizeObserver(() => { rideChart(); elChart(); climbCharts(); yearChart(); });
 
 /* ---------- gráfica de forma ---------- */
 let pts = null;
@@ -557,7 +629,8 @@ const draw = () => {
   for (const k in ui.draft) if ($(k)) $(k).value = ui.draft[k];
   if (id && $(id)) $(id).focus({ preventScroll: true });
   if ($('ch')) { ro.disconnect(); ro.observe($('ch')); chart(); }
-  ro2.disconnect(); if ($('cp') || $('chr') || $('elp') || document.querySelector('.cpf')) { ro2.observe($('cp') || $('chr') || $('elp') || document.querySelector('.cpf')); rideChart(); elChart(); climbCharts(); }
+  ro2.disconnect(); if ($('ych')) { ro2.observe($('ych')); yearChart(); }
+  if ($('cp') || $('chr') || $('elp') || document.querySelector('.cpf')) { ro2.observe($('cp') || $('chr') || $('elp') || document.querySelector('.cpf')); rideChart(); elChart(); climbCharts(); }
   if ($('map')) rideMap();
 };
 const go = (t, top = true) => { ui.tab = t; draw(); if (top) scrollTo(0, 0); };
@@ -625,6 +698,9 @@ main.addEventListener('change', async e => {
   const t = e.target, i = t.id, k = i.slice(2);
   if (i === 'lv') $('lp').type = t.checked ? 'text' : 'password';
   else if (i === 'pain') put('ck-' + today, { ...(D['ck-' + today] || {}), pain: +t.value });
+  else if (i === 'ay') { ui.year = t.value; ui.cmp = null; draw(); }
+  else if (i === 'ac') { ui.cmp = t.value; draw(); }
+  else if (i === 'gyk' || i === 'gwk') { const v = Math.round(+t.value) || 0, g = goals(), y = $('ay').value; if (v < 0 || v > 100000) return toast('Ese valor no parece correcto.'); if (i === 'gwk') g.week = v; else { g.years = { ...g.years }; if (v) g.years[y] = v; else delete g.years[y]; } put('meta-goals', g); toast(v ? 'Objetivo guardado.' : 'Objetivo quitado.'); }
   else if (i === 'rnm' && ed) { ed.name = t.value; ed.dirty = true; }
   else if (i === 'rkd' && ed) { ed.kind = t.value; ed.dirty = true; t.closest('section').querySelector('#rsn + span').textContent = `Ajustar a ${ed.kind === 'btt' ? 'caminos y pistas' : 'carreteras'}. Si lo quitas, va en línea recta entre los puntos.`; renderRoute(); }
   else if (i === 'rsn' && ed) { ed.snap = t.checked; }
