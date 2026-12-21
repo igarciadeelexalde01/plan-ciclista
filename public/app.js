@@ -57,7 +57,7 @@ const refresh = async () => { if (hold) return; const v = edits, o = await call(
 const bring = async (from, to, c) => {
   const seen = new Set([...pick('ride').filter(r => r.v === E.AV).map(r => r.iid), ...((D['meta-skip'] || {}).ids || [])]), l = await call(`intervals/salidas?desde=${from}&hasta=${to}`);
   c.strava += l.strava; c.found = l.salidas.length + l.strava;
-  for (const x of l.salidas.filter(x => !seen.has(x.id))) {
+  for (const x of l.salidas.filter(x => !seen.has(x.id) && !skipY(x.fecha))) {
     if (c.stop) return;
     const ftp = x.fecha < E.add(today, -42) && x.ftp >= 80 && x.ftp <= 600 ? x.ftp : 0, get = q => call('intervals/archivo/' + x.id + q, 'GET', undefined, true); // las antiguas, con el FTP que tenías entonces
     const net = e => e.login || (/conexión|respondido|clave/.test(e.message) && !/error \(4(04|22)\)/.test(e.message));
@@ -160,6 +160,33 @@ V.forma = s => {
   <section class="sec g2"><div><h2>Apuntar un test</h2><p>FTP estimado: 95 % de los 20 minutos, hechos después de los 5 a tope.</p><div class="gf"><div><label for="t5">5 min <small>vatios</small></label><input id="t5" type="number" inputmode="numeric" min="80" max="700"></div><div><label for="t20">20 min <small>vatios</small></label><input id="t20" type="number" inputmode="numeric" min="80" max="600"></div></div><p style="margin-top:12px"><button class="b" data-a="test">Guardar y actualizar zonas</button></p>${pick('test').length ? `<table><tbody>${pick('test').sort((a, b) => b.date < a.date ? -1 : 1).map(t => `<tr><td>${fd(t.date)}</td><td class="n">${t.b5 ? t.b5 + ' W en 5 min' : ''}</td><td class="n">FTP ${t.ftp} W</td></tr>`).join('')}</tbody></table>` : ''}</div>
   <div><h2>Salidas</h2>${rs.length ? `<table><tbody>${rs.slice(0, ui.all ? 999 : 10).map(r => rowRide(r, 1)).join('')}</tbody></table>${rs.length > 10 && !ui.all ? '<button class="b s" data-a="all" style="margin-top:10px">Ver todas</button>' : ''}` : '<p>Todavía no hay ninguna. Empieza por las de las últimas semanas.</p>'}</div></section></div>`;
 };
+/* ---------- tus datos: borrar años ---------- */
+const dataSec = s => {
+  const by = {}; s.rides.forEach(r => { const y = r.date.slice(0, 4); (by[y] = by[y] || { n: 0, km: 0 }); by[y].n++; by[y].km += r.km || 0; });
+  const ys = Object.keys(by).sort(), sk = s.p.skipYears || [], sel = ui.delY || [];
+  return `<section class="sec"><h2>Tus datos</h2>${ys.length ? `<p>Marca los años que quieras borrar. Se borran sus salidas con sus mapas y análisis. El plan, las rutas y las carreras no se tocan.</p>
+  <div class="scroll"><table><thead><tr><th>Año</th><th class="n">Salidas</th><th class="n">Km</th><th class="n">Borrar</th></tr></thead><tbody>${ys.map(y => `<tr><td>${y}</td><td class="n">${by[y].n}</td><td class="n">${Math.round(by[y].km).toLocaleString('es-ES')}</td><td class="n"><input type="checkbox" class="dy" id="dy${y}" value="${y}"${sel.includes(y) ? ' checked' : ''} aria-label="Borrar ${y}" style="width:24px;height:24px;accent-color:var(--c1)"></td></tr>`).join('')}</tbody></table></div>
+  <div class="row" style="margin-top:12px"><button class="b s" data-a="dyold">Marcar todo hasta…</button><select id="dyto" aria-label="Último año que se marca" style="max-width:120px">${ys.map(y => `<option${y === ys[0] ? ' selected' : ''}>${y}</option>`).join('')}</select></div>
+  <label class="ck" style="margin-top:14px"><input type="checkbox" id="dyskip" checked><span>No volver a importar salidas de esos años, ni desde Intervals ni desde Strava</span></label>
+  <p style="margin-top:14px"><button class="b" data-a="dydel"${sel.length ? '' : ' disabled'}>${sel.length ? `Borrar ${sel.map(y => by[y] ? by[y].n : 0).reduce((a, b) => a + b, 0).toLocaleString('es-ES')} salidas de ${sel.join(', ')}` : 'Borrar los años marcados'}</button></p>
+  <p class="mut">No se puede deshacer. Si quieres conservarlas en algún sitio, descarga antes una copia de seguridad.</p>${del ? `<p role="status"><b>${esc(del)}</b></p>` : ''}` : '<p>Todavía no hay salidas guardadas.</p>'}
+  ${sk.length ? `<p style="margin-top:10px">No se importan salidas de: ${sk.join(', ')}. <button class="b s" data-a="dyunskip">Volver a permitirlas</button></p>` : ''}</section>`;
+};
+let del = '';
+const delYears = async (years, skip) => {
+  const ids = Object.keys(D).filter(k => k.startsWith('ride-') && years.includes(D[k].date.slice(0, 4))), all = [...ids, ...ids.map(k => 'trk-' + k.slice(5))];
+  hold = true; del = 'Borrando…'; let done = 0;
+  try {
+    if (cloud) for (let i = 0; i < all.length; i += 400) { await call('docs/borrar', 'POST', { ids: all.slice(i, i + 400) }); done = i + 400; del = `Borrando… ${Math.min(done, all.length) / 2 | 0} de ${ids.length}`; const e = document.querySelector('[role=status] b'); if (e) e.textContent = del; }
+    ids.forEach(k => { delete D[k]; delete trks[k.slice(5)]; }); all.forEach(k => delete D[k]); edits++;
+    if (localOnly) try { localStorage.setItem(LS, JSON.stringify(D)); } catch (e) { /* sin espacio */ }
+    del = `Borradas ${ids.length.toLocaleString('es-ES')} salidas de ${years.join(', ')}.`;
+  } catch (e) { del = 'Se ha interrumpido: ' + e.message + ' Vuelve a pulsar para terminar.'; }
+  hold = false; ui.delY = [];
+  if (skip) setP({ skipYears: [...new Set([...(prof().skipYears || []), ...years])].sort() }); else draw();
+};
+const skipY = d => (prof().skipYears || []).includes(String(d).slice(0, 4));
+
 /* ---------- resumen anual ---------- */
 const goals = () => ({ week: 0, years: {}, ...(D['meta-goals'] || {}) });
 const MES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
@@ -248,6 +275,7 @@ V.perfil = s => {
   <section class="sec"><h2>Tu semana</h2><p>Qué toca cada día y cuánto tiempo tienes en una semana normal. Las semanas de descarga se recortan solas.</p><div class="g2" style="gap:12px 44px">${p.days.map((d, i) => `<div style="display:grid;grid-template-columns:88px minmax(0,1fr) 104px;gap:8px;align-items:center"><b>${DN[i]}</b><select id="dr${i}" aria-label="${DN[i]}, sesión">${opt(E.ROLES, d[0])}</select><select id="dm${i}" aria-label="${DN[i]}, duración">${opt(Object.fromEntries([...new Set([0, 30, 45, 60, 75, 90, 120, 150, 180, 210, 240, 300, d[1]])].sort((a, b) => a - b).map(m => [m, m ? hm(m) : '–'])), d[1])}</select></div>`).join('')}</div></section>
   <section class="sec g2"><div><h2>Peso objetivo, si quieres</h2><p>Opcional y desactivado mientras esté vacío. No recortes comida los días duros.</p><div class="gf">${num('f-weightGoal', 'Objetivo', 'kg', p.weightGoal)}</div>${p.weightGoal && ok ? `<p style="margin-top:10px">Con ${dec(p.weightGoal)} kg y los mismos vatios: <b>${dec(p.ftp / p.weightGoal, 2)} W/kg</b>. Hoy: ${dec(p.ftp / p.weight, 2)}.</p>` : ''}</div>
   <div><h2>Ejercicios quitados</h2>${p.excl.length ? `<div class="row">${p.excl.map(x => { const g = E.GYM.find(y => y[0] === x); return g ? `<button class="b s" data-a="incl" data-v="${x}">Recuperar ${g[1].toLowerCase()}</button>` : ''; }).join('')}</div>` : '<p>Ninguno. Puedes quitar los que no te sienten bien desde el día de gimnasio.</p>'}</div></section>
+  ${ok ? dataSec(s) : ''}
   <section class="sec">${det('con', 'Cómo conectar tus dispositivos', `${cloud && cloud.intervals ? '<p><b>Intervals.</b> Conectado. Tus salidas entran solas y la semana se envía desde Plan.</p>' : '<p><b>Con el programa Sincronizar, en el ordenador.</b> En Plan, pulsa «Semana para Intervals» y abre el programa: pone la semana en tu calendario de Intervals y baja tus salidas.</p>'}<p><b>Edge 1030.</b> En Intervals, Ajustes, Conexiones, Garmin: marca «Upload planned workouts». Los próximos 7 días del calendario llegan al 1030.</p><p><b>BiNavi Air.</b> Tus salidas ya entran en Intervals. Para mandar sesiones hace falta la herramienta gratuita «Intervals.icu Sync Tools», que no es oficial, o copiarlas a mano en la app de iGPSPORT.</p><p><b>MyWhoosh.</b> Descarga el .zip y usa el archivo .ZWO.</p><p><b>Salidas hechas.</b> Se suben desde la pestaña Forma.</p>`)}${cloud ? '<p><button class="b s" data-a="logout">Cerrar sesión</button></p>' : ''}${det('bak', 'Copia de seguridad', `<p>Guarda todos tus datos en un archivo o recupéralos. Sirve para pasar de una instalación de la app a otra.</p><div class="row"><button class="b" data-a="bak">Descargar copia</button><label class="b" for="rest" style="display:inline-flex;align-items:center;cursor:pointer">Recuperar copia</label><input type="file" id="rest" style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0"></div>`)}<p class="mut" style="margin-top:14px">Esta app orienta tu entrenamiento, no sustituye a tu médico ni a tu fisio. Con 35 años o más, una prueba de esfuerzo antes de competir es buena idea.</p></section></div>`;
 };
 
@@ -666,6 +694,9 @@ const A = {
   copy: async () => { try { await navigator.clipboard.writeText($('itext').textContent); toast('Copiado. Pégalo en Intervals.'); } catch (e) { const r = document.createRange(); r.selectNodeContents($('itext')); getSelection().removeAllRanges(); getSelection().addRange(r); toast('Texto seleccionado: cópialo a mano.'); } },
   zip: () => { const q = E.day(S, ui.date); saveFile(q.date + '-' + slug(q.ses.title) + '.zip', E.zip(files(q, S.p))); },
   zipw: () => { const m = ui.week || E.monday(ui.date), f = E.week(S, m).filter(q => q.ses.steps.length).flatMap(q => files(q, S.p)); f.length ? saveFile('semana-' + m + '.zip', E.zip(f)) : toast('Esta semana no hay sesiones que exportar.'); },
+  dyold: () => { const to = $('dyto').value; ui.delY = [...new Set(S.rides.map(r => r.date.slice(0, 4)))].filter(y => y <= to).sort(); draw(); },
+  dydel: (v, b) => { const ys = ui.delY || []; if (!ys.length) return; if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = `¿Seguro? Pulsa otra vez para borrar ${ys.join(', ')}`; b.classList.add('p'); return; } delYears(ys, $('dyskip').checked); },
+  dyunskip: () => setP({ skipYears: [] }),
   istop: () => { if (imp) { imp.stop = true; $('fs').textContent = 'Parando…'; } }, pull: () => pull(false), hist: () => { ui.hm = $('hm').value; loadHistory(+ui.hm); }, hstop: () => { hist.stop = true; $('hs').textContent = 'Parando…'; }, logout: async () => { try { await call('logout', 'POST', {}); } catch (e) { /* ya fuera */ } login(); },
   send: async (v, b) => { const j = E.weekJson(E.week(S, ui.week || E.monday(ui.date))), f = i => i.slice(-10) >= today, o = { events: j.events.filter(e => f(e.external_id)), rest: j.rest.filter(f) }; if (!o.events.length && !o.rest.length) return toast('Esa semana ya ha pasado.'); b.disabled = true; try { const r = await call('intervals/semana', 'POST', o); toast(`Enviadas a Intervals: ${r.enviadas} ${r.enviadas === 1 ? 'sesión' : 'sesiones'}.`); } catch (e) { if (!e.login) toast(e.message); } b.disabled = false; },
   jsonw: () => { const m = ui.week || E.monday(ui.date); saveFile('semana-' + m + '.json', JSON.stringify(E.weekJson(E.week(S, m)), null, 1)); },
@@ -698,6 +729,7 @@ main.addEventListener('change', async e => {
   const t = e.target, i = t.id, k = i.slice(2);
   if (i === 'lv') $('lp').type = t.checked ? 'text' : 'password';
   else if (i === 'pain') put('ck-' + today, { ...(D['ck-' + today] || {}), pain: +t.value });
+  else if (t.classList.contains('dy')) { const y = t.value, a = new Set(ui.delY || []); t.checked ? a.add(y) : a.delete(y); ui.delY = [...a].sort(); draw(); }
   else if (i === 'ay') { ui.year = t.value; ui.cmp = null; draw(); }
   else if (i === 'ac') { ui.cmp = t.value; draw(); }
   else if (i === 'gyk' || i === 'gwk') { const v = Math.round(+t.value) || 0, g = goals(), y = $('ay').value; if (v < 0 || v > 100000) return toast('Ese valor no parece correcto.'); if (i === 'gwk') g.week = v; else { g.years = { ...g.years }; if (v) g.years[y] = v; else delete g.years[y]; } put('meta-goals', g); toast(v ? 'Objetivo guardado.' : 'Objetivo quitado.'); }
@@ -759,7 +791,7 @@ const importFiles = async list => {
   if (imp && imp.on) return toast('Ya hay una importación en marcha.');
   const csv = list.find(f => /(^|\/)activities\.csv$/i.test(f.webkitRelativePath || f.name)), meta = csv ? stravaCsv(await csv.text()) : new Map();
   const files = list.filter(f => /\.(fit|gpx|tcx)(\.gz)?$/i.test(f.name)); if (!files.length) return toast('No hay archivos .FIT, .GPX ni .TCX en lo elegido.');
-  const c = imp = { on: true, i: 0, n: files.length, ok: 0, dup: 0, skip: 0, bad: 0, text: '' }, show = () => { c.text = `${c.on ? `Leyendo ${c.i} de ${c.n}. ` : c.stop ? 'Parado. ' : 'Terminado. '}${c.ok} ${c.ok === 1 ? 'salida añadida' : 'salidas añadidas'}${c.dup ? `, ${c.dup} ya estaban` : ''}${c.skip ? `, ${c.skip} no son de bici` : ''}${c.bad ? `, ${c.bad} no se han podido leer` : ''}.${c.on ? ' Deja la app abierta.' : ''}`; const e = $('fs'); if (e) e.textContent = c.text; };
+  const c = imp = { on: true, i: 0, n: files.length, ok: 0, dup: 0, skip: 0, bad: 0, text: '' }, show = () => { c.text = `${c.on ? `Leyendo ${c.i} de ${c.n}. ` : c.stop ? 'Parado. ' : 'Terminado. '}${c.ok} ${c.ok === 1 ? 'salida añadida' : 'salidas añadidas'}${c.dup ? `, ${c.dup} ya estaban` : ''}${c.skip ? `, ${c.skip} no son de bici` : ''}${c.yr ? `, ${c.yr} de años que no quieres` : ''}${c.bad ? `, ${c.bad} no se han podido leer` : ''}.${c.on ? ' Deja la app abierta.' : ''}`; const e = $('fs'); if (e) e.textContent = c.text; };
   draw(); hold = true;
   const starts = new Map(); for (const k of Object.keys(D)) if (k.startsWith('ride-')) starts.set(Math.round(D[k].start / 600), k);
   const near = s0 => [-1, 0, 1].map(d => starts.get(Math.round(s0 / 600) + d)).find(k => k && Math.abs(D[k].start - s0) < 600);
@@ -773,6 +805,7 @@ const importFiles = async list => {
       let o; try { o = await readFile(f); } catch (x) { c.bad++; continue; }
       if (!mt && E.isBike(o) === false) { c.skip++; continue; }
       let r; try { r = E.analyse(o, prof()); } catch (x) { c.bad++; continue; }
+      if (skipY(r.date)) { c.yr = (c.yr || 0) + 1; continue; }
       if (near(r.start)) { c.dup++; continue; }
       const { trk, ...sum } = r; if (mt && mt.name) sum.name = mt.name; sum.src = 'archivo';
       const id = 'ride-' + r.start; starts.set(Math.round(r.start / 600), id); D[id] = sum; fresh.push(id); c.ok++;
