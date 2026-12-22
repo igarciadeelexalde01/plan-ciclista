@@ -5,7 +5,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 const DIAS_SESION = 90, MAX_DOC = 200_000;
-const DOC = /^(profile|(race|ov|ck|log|ride|trk|route|rpt|test|meta)-[\w-]{1,60})$/, EV = /^plan-ciclista-\d{4}-\d{2}-\d{2}$/, FECHA = /^\d{4}-\d{2}-\d{2}$/;
+const DOC = /^(profile|(race|ov|ck|log|ride|trk|route|rpt|test|meta|gym)-[\w-]{1,60})$/, EV = /^plan-ciclista-\d{4}-\d{2}-\d{2}$/, FECHA = /^\d{4}-\d{2}-\d{2}$/;
 const json = (o, status = 200, h = {}) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...h } });
 const enc = new TextEncoder();
 const hmac = async (clave, txt) => {
@@ -129,6 +129,29 @@ async function api(req, env, url) {
     return json({ e });
   }
 
+  /* previsión del tiempo: Open-Meteo, gratis y sin registro. Se guarda una hora en la caché de Cloudflare */
+  if (ruta === '/api/tiempo' && m === 'GET') {
+    const la = +url.searchParams.get('la'), lo = +url.searchParams.get('lo');
+    if (!isFinite(la) || !isFinite(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) return json({ error: 'Lugar no válido.' }, 400);
+    const q = `latitude=${la.toFixed(2)}&longitude=${lo.toFixed(2)}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max&hourly=weather_code,temperature_2m,precipitation_probability,wind_speed_10m&timezone=Europe%2FMadrid&forecast_days=14`;
+    const key = new Request('https://tiempo.cache/' + q), cache = typeof caches !== 'undefined' ? caches.default : null;
+    const hit = cache && await cache.match(key).catch(() => null); if (hit) return json(await hit.json());
+    let r; try { r = await fetch(`${env.WX_URL}/v1/forecast?${q}`, { headers: { 'user-agent': 'plan-ciclista/1.0' } }); } catch { r = null; }
+    const o = r && r.ok ? await r.json().catch(() => null) : null, dl = o && o.daily, hr = o && o.hourly;
+    if (!dl || !Array.isArray(dl.time) || !hr || !Array.isArray(hr.time)) return json({ error: 'No se ha podido leer la previsión del tiempo.' }, 502);
+    const n = v => typeof v === 'number' && isFinite(v) ? Math.round(v) : null, mx = a => { const b = a.filter(x => x != null); return b.length ? Math.max(...b) : null; };
+    const sev = c => c == null ? -1 : c >= 95 ? 9 : c >= 71 && c <= 77 || c === 85 || c === 86 ? 8 : c >= 51 && c <= 67 || c >= 80 && c <= 82 ? 7 : c === 45 || c === 48 ? 4 : c;
+    const days = dl.time.map((d, i) => {
+      const hs = hr.time.map((t, k) => [t, k]).filter(([t]) => t.slice(0, 10) === d && +t.slice(11, 13) >= 9 && +t.slice(11, 13) <= 13).map(([, k]) => k);
+      const mc = hs.map(k => hr.weather_code[k]).reduce((a, c) => sev(c) > sev(a) ? c : a, null), mt = hs.map(k => n(hr.temperature_2m[k])).filter(x => x != null);
+      return { d, c: n(dl.weather_code[i]), tx: n(dl.temperature_2m_max[i]), tn: n(dl.temperature_2m_min[i]), pp: n(dl.precipitation_probability_max[i]), w: n(dl.wind_speed_10m_max[i]),
+        m: hs.length ? { c: n(mc), t0: mt.length ? Math.min(...mt) : null, t1: mt.length ? Math.max(...mt) : null, pp: mx(hs.map(k => n(hr.precipitation_probability[k]))), w: mx(hs.map(k => n(hr.wind_speed_10m[k]))) } : null };
+    });
+    const out = { days, at: Date.now() };
+    if (cache) await cache.put(key, new Response(JSON.stringify(out), { headers: { 'content-type': 'application/json', 'cache-control': 'max-age=3600' } })).catch(() => {});
+    return json(out);
+  }
+
   if (ruta.startsWith('/api/intervals/')) {
     if (!env.INTERVALS_API_KEY) return json({ error: 'Falta configurar INTERVALS_API_KEY.' }, 503);
     if (ruta === '/api/intervals/salidas' && m === 'GET') {
@@ -159,7 +182,7 @@ const limpio = v => typeof v === 'string' ? v.normalize('NFC').trim() : '';
 const limpiaClave = v => limpio(v).replace(/[^\x21-\x7e]/g, '').replace(/["'`]/g, '').replace(/^(INTERVALS_)?API_KEY[:=]/i, '');
 export default {
   async fetch(req, env0) {
-    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', SEARCH_URL: env0.SEARCH_URL || 'https://nominatim.openstreetmap.org', APP_PASSWORD: limpio(env0.APP_PASSWORD), INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
+    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', SEARCH_URL: env0.SEARCH_URL || 'https://nominatim.openstreetmap.org', WX_URL: env0.WX_URL || 'https://api.open-meteo.com', APP_PASSWORD: limpio(env0.APP_PASSWORD), INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try { return await api(req, env, url); } catch (e) { return json({ error: e.intervals ? e.message : 'Error del servidor: ' + String(e && e.message || e).slice(0, 160) }, e.intervals ? 502 : 500); }
