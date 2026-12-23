@@ -45,14 +45,14 @@ const call = async (ruta, method = 'GET', body, raw) => {
   let r; try { r = await fetch('api/' + ruta, { method, credentials: 'same-origin', headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }); } catch (e) { throw Error('no hay conexión.'); }
   if (r.ok && raw) return r.arrayBuffer();
   const o = await r.json().catch(() => ({}));
-  if (!r.ok) { if (o.login) login(); throw Object.assign(Error(o.error || 'error del servidor.'), { login: o.login }); }
+  if (!r.ok) { if (o.login) login(); throw Object.assign(Error(o.error || 'error del servidor.'), { login: o.login, strava: o.strava }); }
   return o;
 };
 const login = msg => {
   ready = false; document.querySelector('nav').innerHTML = '<b>Plan ciclista</b>';
   main.innerHTML = `<div class="w"><form id="lf" class="sec" style="max-width:380px"><h1 style="font-size:44px;margin-bottom:16px">Plan ciclista</h1><label for="lp">Contraseña</label><input id="lp" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required><label class="ck" style="margin-top:12px"><input type="checkbox" id="lv"><span>Ver la contraseña</span></label><p id="le" role="alert" style="margin:10px 0">${esc(msg || '')}</p><button class="b p">Entrar</button></form></div>`;
 };
-const refresh = async () => { if (hold) return; const v = edits, o = await call('docs'); for (let nx = o.next; nx; ) { const q = await call('docs?desde=' + encodeURIComponent(nx)); Object.assign(o.docs, q.docs); nx = q.next; } /* por páginas */ if (hold || (ready && v !== edits)) return; cloud = { intervals: o.intervals }; const same = ready && JSON.stringify(o.docs) === JSON.stringify(D); D = o.docs; if (!ready) { ready = true; draw(); } else if (!same && !(document.activeElement && main.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) draw(); };
+const refresh = async () => { if (hold) return; const v = edits, o = await call('docs'); for (let nx = o.next; nx; ) { const q = await call('docs?desde=' + encodeURIComponent(nx)); Object.assign(o.docs, q.docs); nx = q.next; } /* por páginas */ if (hold || (ready && v !== edits)) return; cloud = { intervals: o.intervals, strava: o.strava }; const same = ready && JSON.stringify(o.docs) === JSON.stringify(D); D = o.docs; if (!ready) { ready = true; draw(); } else if (!same && !(document.activeElement && main.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) draw(); };
 /* trae las salidas que falten entre dos fechas */
 const bring = async (from, to, c) => {
   const seen = new Set([...pick('ride').filter(r => r.v === E.AV).map(r => r.iid), ...((D['meta-skip'] || {}).ids || [])]), l = await call(`intervals/salidas?desde=${from}&hasta=${to}`);
@@ -555,6 +555,54 @@ const routeData = () => {
   const all = legs.length ? legs.flatMap((p, i) => i ? p.slice(1) : p) : ed.w.slice(0, 1).map(p => [p[0], p[1], null]), b = []; let c = 0; legs.forEach((p, i) => { c += i ? p.length - 1 : p.length; b.push(c); });
   return { la: all.map(p => +p[0].toFixed(6)), lo: all.map(p => +p[1].toFixed(6)), el: all.map(p => p[2] == null ? null : Math.round(p[2] * 10) / 10), b, w: ed.w.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]), s: ed.legs.map(l => l.s ? 1 : 0) };
 };
+/* ---------- traer rutas: enlace de Strava o archivo GPX, TCX o FIT ---------- */
+const ent = t => String(t || '').replace(/<!\[CDATA\[|\]\]>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n)).replace(/&amp;/g, '&').trim();
+const routeText = (t, base) => {
+  const f = x => { const v = parseFloat(x); return isFinite(v) ? v : null; }, pts = [];
+  for (const tg of ['trkpt', 'rtept']) { const re = new RegExp(`<${tg}\\b([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/${tg}>)`, 'g'); let m;
+    while ((m = re.exec(t))) pts.push([f((/lat\s*=\s*["']([^"']+)/.exec(m[1]) || [])[1]), f((/lon\s*=\s*["']([^"']+)/.exec(m[1]) || [])[1]), f((/<ele>([^<]+)</.exec(m[2] || '') || [])[1])]);
+    if (pts.length) break; }
+  if (!pts.length) { const re = /<Trackpoint>([\s\S]*?)<\/Trackpoint>/g; let m; while ((m = re.exec(t))) pts.push([f((/<LatitudeDegrees>([^<]+)</.exec(m[1]) || [])[1]), f((/<LongitudeDegrees>([^<]+)</.exec(m[1]) || [])[1]), f((/<AltitudeMeters>([^<]+)</.exec(m[1]) || [])[1])]); }
+  const nm = (/<(?:trk|rte|metadata)>[\s\S]*?<name>([\s\S]*?)<\/name>/.exec(t) || /<Name>([\s\S]*?)<\/Name>/.exec(t) || [])[1];
+  return { name: ent(nm).slice(0, 80) || base, pts };
+};
+const routeFile = async f => {
+  let b = await f.arrayBuffer(); const u = new Uint8Array(b, 0, Math.min(2, b.byteLength)); if (u[0] === 31 && u[1] === 139) b = await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  const n = f.name.toLowerCase().replace(/\.gz$/, ''), base = f.name.replace(/\.gz$/i, '').replace(/\.(gpx|tcx|fit)$/i, '').slice(0, 80);
+  if (n.endsWith('.fit')) { const o = E.parse(b), s = 180 / 2147483648; return { name: base, pts: o.rec.filter(r => r[0] != null && r[1] != null).map(r => [r[0] * s, r[1] * s, r[78] != null ? r[78] / 5 - 500 : r[2] != null ? r[2] / 5 - 500 : null]) }; }
+  if (!/\.(gpx|tcx)$/.test(n)) throw Error('Ese archivo no es GPX, TCX ni FIT.');
+  return routeText(new TextDecoder().decode(b), base);
+};
+const importRoute = async (name, kind, raw, src) => {
+  let a = raw.filter(p => p[0] != null && p[1] != null && Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180 && (p[0] || p[1]));
+  a = a.filter((p, i) => !i || hv(a[i - 1], p) > .5);
+  if (a.length < 2) throw Error('No tiene un trazado con coordenadas.');
+  a = simplify(a, 3); if (a.length > 3800) a = simplify(a, 8);
+  if (a.length > 3800) { const k = Math.ceil(a.length / 3800); a = a.filter((_, i) => i % k === 0 || i === a.length - 1); }
+  a = a.map(p => [p[0], p[1], p[2] == null ? null : p[2]]);
+  if (a.some(p => p[2] == null)) { if (cloud) try { await gAlt(a); } catch (e) { /* sin altitud */ } }
+  const idx = [0]; let d = 0;
+  for (let i = 1; i < a.length; i++) { d += hv(a[i - 1], a[i]); if (d >= 4000 && i < a.length - 1) { idx.push(i); d = 0; } }
+  idx.push(a.length - 1);
+  const legs = idx.slice(1).map((e, k) => a.slice(idx[k], e + 1)), b = []; let c = 0; legs.forEach((p, i) => { c += i ? p.length - 1 : p.length; b.push(c); });
+  const old = ed; ed = { kind }; let st; try { st = routeStats(a); } finally { ed = old; }
+  const id = Date.now().toString(36), nm = (name || 'Ruta importada').slice(0, 80);
+  put('rpt-' + id, { la: a.map(p => +p[0].toFixed(6)), lo: a.map(p => +p[1].toFixed(6)), el: a.map(p => p[2] == null ? null : Math.round(p[2] * 10) / 10), b, w: idx.map(i => [+a[i][0].toFixed(6), +a[i][1].toFixed(6)]), s: legs.map(() => 1) });
+  put('route-' + id, { name: nm, kind, snap: true, km: st ? Math.round(st.km * 10) / 10 : 0, up: st && st.up || 0, date: today, src });
+  return id;
+};
+let sv = null; // estado de la conexión con Strava: null sin preguntar, 'x' preguntando, u { conectado, nombre }
+const svState = async () => { if (!cloud || !cloud.strava || sv) return; sv = 'x'; try { sv = await call('strava/estado'); } catch (e) { sv = { conectado: false, err: e.message }; } if (ui.tab === 'rutas' && !editing) draw(); };
+const rimpMsg = (t, bad) => { const el = $('rims'); if (el) { el.textContent = t; el.style.color = bad ? 'var(--c1)' : ''; } };
+const importSec = () => {
+  let strava;
+  if (!cloud) strava = '';
+  else if (!cloud.strava) strava = det('svh', 'Traer rutas con un enlace de Strava', `<p>Para pegar enlaces de Strava hay que activarlo una vez. Son unos 5 minutos y es gratis.</p><p>1. En <b>strava.com/settings/api</b> crea una aplicación. En «Dominio de devolución de llamada de autorización» pon <code>${esc(location.host)}</code>. El resto de campos, lo que quieras.</p><p>2. En Cloudflare, en tu worker, Configuración, Variables y secretos, añade dos secretos: <code>STRAVA_CLIENT_ID</code> con el «ID de cliente» y <code>STRAVA_CLIENT_SECRET</code> con el «Secreto de cliente».</p><p>3. Recarga la app y pulsa «Conectar Strava».</p>`);
+  else if (!sv || sv === 'x') strava = '<p class="mut">Comprobando Strava…</p>';
+  else if (!sv.conectado) strava = `<p><b>Desde un enlace de Strava</b></p><p>Conecta tu cuenta una vez y luego pega el enlace de cualquier ruta tuya o pública.</p><button class="b p" data-a="svcon">Conectar Strava</button>${sv.err ? `<p class="mut">${esc(sv.err)}</p>` : ''}`;
+  else strava = `<p><b>Desde un enlace de Strava</b> <span class="tg ok">Conectado${sv.nombre ? ': ' + esc(sv.nombre) : ''}</span></p><form id="svf" class="row" style="flex-wrap:nowrap;margin:6px 0"><label for="svu" class="sr">Enlace de la ruta de Strava</label><input id="svu" type="url" inputmode="url" placeholder="https://www.strava.com/routes/…" autocomplete="off" enterkeyhint="go"><button class="b p">Traer</button></form><p class="mut">Funciona con tus rutas y con las públicas de otros. En el móvil: en la ruta de Strava, Compartir, Copiar enlace, y lo pegas aquí. <button class="b s" data-a="svoff" style="min-height:32px;padding:2px 10px;margin-left:4px">Desconectar Strava</button></p>`;
+  return `<section class="sec"><h2>Traer una ruta</h2>${strava}<div style="margin-top:14px"><p><b>Desde un archivo</b></p><label class="b" for="rimp" style="display:inline-flex;align-items:center;cursor:pointer">Importar GPX, TCX o FIT</label><input type="file" id="rimp" accept=".gpx,.tcx,.fit,.gz,application/gpx+xml" style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0"><p class="mut" style="margin-top:8px">Sirve para rutas de Strava, Garmin, Komoot, Wikiloc o tu BiNavi. Se guarda como una ruta tuya, que puedes editar y descargar en GPX.</p></div><p id="rims" role="status" style="font-weight:600;min-height:1.5em;margin-top:6px"></p></section>`;
+};
 V.rutas = s => {
   if (editing && ed) return `<div class="w"><section class="sec" style="padding-bottom:14px"><div class="row" style="justify-content:space-between"><button class="b s" data-a="rback">← Rutas</button><h1 style="font-size:30px">${ed.id ? 'Editar ruta' : 'Nueva ruta'}</h1></div>
   <div class="gf" style="margin-top:14px"><div><label for="rnm">Nombre</label><input id="rnm" maxlength="80" value="${esc(ed.name)}" placeholder="Por ejemplo, Navacerrada y Cotos"></div><div><label for="rkd">Tipo</label><select id="rkd">${opt({ road: 'Carretera', btt: 'BTT' }, ed.kind)}</select></div></div>
@@ -564,10 +612,11 @@ V.rutas = s => {
   <div class="w"><p class="mut" id="rhint" style="margin-top:10px">Toca el mapa para llevar la ruta hasta ahí. Arrastra un punto para moverlo, o la línea para cambiar un tramo.</p><p id="rmsg" role="status" style="font-weight:600;min-height:1.5em"></p><div class="k" id="rst" style="margin:6px 0 14px"></div><div class="ch" id="rpf" hidden><svg role="img" aria-label="Perfil de altitud de la ruta"></svg></div><div id="rcl"></div>
   <div class="row" style="margin:20px 0"><button class="b p" id="rsave" data-a="rsave">Guardar ruta</button><button class="b" id="rgpx" data-a="rgpx">Descargar GPX</button>${ed.id ? '<button class="b s" data-a="rdel">Borrar ruta</button>' : ''}</div>
   <p class="mut">El tiempo es una estimación a ritmo de fondo, con tu FTP y tu peso. La altitud viene de un modelo del terreno de 90 m, así que el desnivel real puede variar un poco.</p></div>`;
+  if (cloud && cloud.strava && !sv) setTimeout(svState);
   const rs = pick('route').sort((a, b) => (b.date || '') < (a.date || '') ? -1 : 1);
   return `<div class="w"><section class="sec"><div class="row" style="justify-content:space-between"><h1 style="font-size:clamp(34px,6vw,52px)">Rutas</h1><button class="b p" data-a="rnew">Nueva ruta</button></div>
-  ${rs.length ? `<table style="margin-top:16px"><tbody>${rs.map(x => `<tr><td><b>${esc(x.name || 'Sin nombre')}</b><br><span class="mut">${x.kind === 'btt' ? 'BTT' : 'Carretera'} · ${x.date ? fd(x.date) : ''}</span></td><td class="n">${dec(x.km, 1)} km<br><span class="mut">+${x.up || 0} m</span></td><td class="n"><button class="b s" data-a="ropen" data-v="${esc(x.id.slice(6))}">Abrir</button></td></tr>`).join('')}</tbody></table>` : '<p style="margin-top:12px">Todavía no tienes rutas. Pulsa «Nueva ruta», toca el mapa para marcar por dónde quieres ir o dibuja con el dedo, y verás la distancia, el desnivel y las subidas al momento.</p>'}
-  <p class="mut" style="margin-top:18px">Cada ruta se descarga en GPX. En la app de iGPSPORT se importa desde Rutas para navegar con el BiNavi, y en Garmin Connect, desde Recorridos para el 1030.</p></section></div>`;
+  ${rs.length ? `<table style="margin-top:16px"><tbody>${rs.map(x => `<tr><td><b>${esc(x.name || 'Sin nombre')}</b><br><span class="mut">${x.kind === 'btt' ? 'BTT' : 'Carretera'} · ${x.date ? fd(x.date) : ''}${x.src === 'strava' ? ' · de Strava' : x.src === 'archivo' ? ' · importada' : ''}</span></td><td class="n">${dec(x.km, 1)} km<br><span class="mut">+${x.up || 0} m</span></td><td class="n"><button class="b s" data-a="ropen" data-v="${esc(x.id.slice(6))}">Abrir</button></td></tr>`).join('')}</tbody></table>` : '<p style="margin-top:12px">Todavía no tienes rutas. Pulsa «Nueva ruta», toca el mapa para marcar por dónde quieres ir o dibuja con el dedo, y verás la distancia, el desnivel y las subidas al momento.</p>'}
+  <p class="mut" style="margin-top:18px">Cada ruta se descarga en GPX. En la app de iGPSPORT se importa desde Rutas para navegar con el BiNavi, y en Garmin Connect, desde Recorridos para el 1030.</p></section>${importSec()}</div>`;
 };
 const getTrk = async id => {
   const k = id.slice(5); if (trks[k] !== undefined) return;
@@ -805,6 +854,8 @@ const A = {
   greset: () => { put('gym-' + ui.date, null); ui.gl = null; },
   gdelown: (v, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Borrar? Pulsa otra vez'; return; } put('meta-gymex', { l: gymOwn().filter(x => x.id !== v) }); toast('Ejercicio borrado de la biblioteca.'); },
   rgo: v => { const x = ed.found && ed.found[+v]; if (x && emap) { emap.setView([x.la, x.lo], 13); $('rsr').innerHTML = ''; $('emap').scrollIntoView({ behavior: 'smooth', block: 'center' }); } },
+  svcon: async () => { rimpMsg('Abriendo Strava…'); try { const o = await call('strava/conectar', 'POST'); location.href = o.url; } catch (e) { if (!e.login) rimpMsg('No se ha podido conectar: ' + e.message, true); } },
+  svoff: async (v, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Desconectar? Pulsa otra vez'; return; } try { await call('strava/desconectar', 'POST'); } catch (e) { /* da igual */ } sv = null; toast('Strava desconectado.'); draw(); },
   rnew: () => openEditor(null), ropen: v => openEditor(v),
   rback: () => A.tab('rutas'),
   rmode: () => setDraw(!ed.draw),
@@ -840,10 +891,14 @@ main.addEventListener('change', async e => {
     else if (k === 'planStart') { if (t.value) setP({ planStart: E.monday(t.value) }); }
     else { const v = parseFloat(t.value), [a, b] = LIM[k]; if (k === 'weightGoal' && !t.value) setP({ weightGoal: null }); else if (v >= a && v <= b) setP({ [k]: v, ...(k === 'ftp' ? { ftpDate: today } : {}) }); else toast(`Ese valor no parece correcto (entre ${a} y ${b}).`); }
   }
+  else if (i === 'rimp') { const f = t.files[0]; t.value = ''; if (!f) return; rimpMsg('Leyendo ' + f.name + '…'); try { const r = await routeFile(f); const id = await importRoute(r.name, 'road', r.pts, 'archivo'); toast('Ruta importada: ' + r.name + '.'); openEditor(id); } catch (e) { rimpMsg('No se ha podido importar: ' + (e.message || 'archivo no válido').replace(/\.?$/, '.'), true); } }
   else if (i === 'ff' || i === 'fd') { const f = [...t.files]; t.value = ''; await importFiles(f); }
   else if (i === 'rest') { try { const o = JSON.parse(await t.files[0].text()), ks = Object.keys(o).filter(x => /^(profile|(race|ov|ck|log|ride|route|rpt|test|meta|gym)-[\w-]+)$/.test(x) && o[x] && typeof o[x] === 'object'); if (!ks.length) throw 0; await restore(o, ks); } catch (x) { if (!x || !x.login) toast(x && x.message && !(x instanceof SyntaxError) ? 'No se ha completado: ' + x.message + ' Vuelve a intentarlo.' : 'Ese archivo no es una copia de esta app.'); } }
 });
 main.addEventListener('submit', async e => { e.preventDefault();
+  if (e.target.id === 'svf') { const u = $('svu').value.trim(); if (!u) return $('svu').focus(); const bt = e.target.querySelector('button'); bt.disabled = true; rimpMsg('Trayendo la ruta de Strava…');
+    try { const o = await call('strava/ruta?u=' + encodeURIComponent(u)), r = routeText(o.gpx, o.name); const id = await importRoute(o.name || r.name, o.kind === 'btt' ? 'btt' : 'road', r.pts, 'strava'); toast('Ruta traída de Strava: ' + (o.name || r.name) + '.'); openEditor(id); }
+    catch (x) { bt.disabled = false; if (x.login) return; if (x.strava === 'conectar') { sv = null; draw(); } rimpMsg(x.message, true); } return; }
   if (e.target.id === 'wxf') { const q = $('wxq').value.trim(), o = $('wxr'); if (q.length < 2) return; o.textContent = 'Buscando…';
     try { const l = (await call('geo/buscar?q=' + encodeURIComponent(q))).r; o.innerHTML = l.length ? '<div class="row" style="margin-top:8px">' + l.map(x => { const nm = x.n.split(',')[0].trim(); return `<button class="b s" data-a="wxset" data-v="${esc(JSON.stringify({ n: nm, la: x.la, lo: x.lo }))}" style="text-align:left;font-weight:500">${esc(x.n.split(',').slice(0, 3).join(','))}</button>`; }).join('') + '</div>' : '<p style="margin-top:8px">No se ha encontrado ese lugar.</p>'; }
     catch (x) { if (!x.login) o.textContent = 'No se ha podido buscar. Prueba en un rato.'; } return; }
@@ -933,6 +988,7 @@ const note = t => { $('msg').innerHTML = t ? `<div class="note" style="margin-to
 const useLocal = () => { localOnly = true; try { D = JSON.parse(localStorage.getItem(LS) || '{}'); } catch (e) { D = {}; } ready = true; note('Los datos se guardan solo en este navegador.'); draw(); };
 const boot = async saved => {
   if (saved && saved.ui) ui = { ...ui, ...saved.ui };
+  if (location.hash === '#rutas') { ui.tab = 'rutas'; history.replaceState(null, '', location.pathname + location.search); }
   if (!window.claude || !window.claude.use) {
     let r = null; try { r = await fetch('api/docs', { credentials: 'same-origin' }); } catch (e) { /* sin servidor */ }
     if (!r || !/json/.test(r.headers.get('content-type') || '')) return useLocal(); // GitHub Pages o archivo local
