@@ -1,7 +1,7 @@
 /* Servidor de Plan ciclista en Cloudflare Workers.
    - Los archivos de public/ los sirve Cloudflare; aquí solo llega /api/*.
    - Tus datos viven en un Durable Object con SQLite (plan gratuito).
-   Secretos necesarios: APP_PASSWORD (12 caracteres o más) e INTERVALS_API_KEY (opcional). */
+   Secretos necesarios: APP_PASSWORD (12 caracteres o más). Opcionales: INTERVALS_API_KEY, y STRAVA_CLIENT_ID y STRAVA_CLIENT_SECRET para traer rutas de Strava. */
 import { DurableObject } from 'cloudflare:workers';
 
 const DIAS_SESION = 90, MAX_DOC = 200_000;
@@ -19,9 +19,9 @@ export class Datos extends DurableObject {
     super(ctx, env);
     ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS fallos (ip TEXT PRIMARY KEY, n INTEGER NOT NULL, hasta INTEGER NOT NULL);');
   }
-  /* una página de datos, sin curvas (trk-) ni trazados de rutas (rpt-), ya como texto JSON */
+  /* una página de datos, sin curvas (trk-), trazados de rutas (rpt-) ni claves internas (sec-, nunca salen del servidor), ya como texto JSON */
   pagina(desde, n) {
-    const rows = this.ctx.storage.sql.exec("SELECT id, data FROM docs WHERE id > ? AND id NOT LIKE 'trk-%' AND id NOT LIKE 'rpt-%' ORDER BY id LIMIT ?", desde, n).toArray();
+    const rows = this.ctx.storage.sql.exec("SELECT id, data FROM docs WHERE id > ? AND id NOT LIKE 'trk-%' AND id NOT LIKE 'rpt-%' AND id NOT LIKE 'sec-%' ORDER BY id LIMIT ?", desde, n).toArray();
     return { t: rows.map(d => JSON.stringify(d.id) + ':' + d.data).join(','), next: rows.length === n ? rows[rows.length - 1].id : null };
   }
   poner(id, data) { this.ctx.storage.sql.exec('INSERT INTO docs (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data', id, data); }
@@ -70,13 +70,26 @@ async function api(req, env, url) {
     const exp = Date.now() + DIAS_SESION * 864e5;
     return json({ ok: true }, 200, { 'set-cookie': `sesion=${exp}.${await hmac(env.APP_PASSWORD, 'sesion:' + exp)}; Path=/; HttpOnly;${seg} SameSite=Strict; Max-Age=${DIAS_SESION * 86400}` });
   }
+  /* vuelta de Strava tras dar permiso. Llega desde strava.com, así que la cookie de sesión (SameSite=Strict) no viaja: se comprueba con el «state» de un solo uso */
+  if (ruta === '/api/strava/vuelta' && m === 'GET') {
+    const pag = (t, ok) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="${ok ? 1 : 30};url=/#rutas"><title>Strava</title><body style="font:18px system-ui;padding:24px"><p>${t}</p><p><a href="/#rutas">Volver a la app</a></p>`, { status: ok ? 200 : 400, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; base-uri 'none'" } });
+    const st = JSON.parse(await db.uno('sec-oauth') || 'null'), q = url.searchParams.get('state') || '', code = url.searchParams.get('code') || '';
+    await db.borrar('sec-oauth');
+    if (!st || st.t < Date.now() || !igual(q, st.s)) return pag('El enlace ha caducado. Vuelve a la app y pulsa otra vez «Conectar Strava».');
+    if (url.searchParams.get('error') || !code) return pag('No se ha dado permiso a la app. Puedes volver a intentarlo cuando quieras.');
+    if (!/(^|,)read(,|$)/.test(url.searchParams.get('scope') || '')) return pag('Hace falta marcar el permiso de ver tus datos públicos. Vuelve a intentarlo.');
+    const r = await stravaToken(env, { grant_type: 'authorization_code', code });
+    if (!r.ok) return pag('Strava no ha aceptado la conexión: ' + r.error);
+    await db.poner('sec-strava', JSON.stringify(r.tok));
+    return pag('Strava conectado. Volviendo a la app…', true);
+  }
   if (!await sesion(req, env)) return json({ error: 'Hace falta entrar.', login: true }, 401);
   if (ruta === '/api/logout' && m === 'POST') return json({ ok: true }, 200, { 'set-cookie': `sesion=; Path=/; HttpOnly;${seg} SameSite=Strict; Max-Age=0` });
 
   if (ruta === '/api/docs' && m === 'GET') {
     /* los datos ya son JSON válido: se unen sin volver a interpretarlos, para gastar poca CPU */
     const desde = (url.searchParams.get('desde') || '').slice(0, 80), pg = await db.pagina(desde, 400); // por páginas: con miles de salidas no cabe en una
-    return new Response(`{"docs":{${pg.t}},"next":${JSON.stringify(pg.next)},"intervals":${!!env.INTERVALS_API_KEY}}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+    return new Response(`{"docs":{${pg.t}},"next":${JSON.stringify(pg.next)},"intervals":${!!env.INTERVALS_API_KEY},"strava":${!!(env.STRAVA_CLIENT_ID && env.STRAVA_CLIENT_SECRET)}}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
   }
   if (ruta === '/api/docs/borrar' && m === 'POST') { // borrar en bloque, hasta 500 por petición
     const b = await req.json().catch(() => null), ids = b && Array.isArray(b.ids) ? b.ids : [];
@@ -152,6 +165,41 @@ async function api(req, env, url) {
     return json(out);
   }
 
+  /* Strava: conectar, estado, desconectar y traer una ruta en GPX */
+  if (ruta.startsWith('/api/strava/')) {
+    if (!env.STRAVA_CLIENT_ID || !env.STRAVA_CLIENT_SECRET) return json({ error: 'Falta configurar STRAVA_CLIENT_ID y STRAVA_CLIENT_SECRET en Cloudflare.' }, 503);
+    if (ruta === '/api/strava/conectar' && m === 'POST') {
+      const st = [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, '0')).join('');
+      await db.poner('sec-oauth', JSON.stringify({ s: st, t: Date.now() + 6e5 }));
+      const back = url.origin + '/api/strava/vuelta';
+      return json({ url: `${env.STRAVA_URL}/oauth/authorize?client_id=${encodeURIComponent(env.STRAVA_CLIENT_ID)}&redirect_uri=${encodeURIComponent(back)}&response_type=code&approval_prompt=auto&scope=read,read_all&state=${st}` });
+    }
+    if (ruta === '/api/strava/estado' && m === 'GET') { const t = JSON.parse(await db.uno('sec-strava') || 'null'); return json({ conectado: !!t, nombre: t ? t.nombre || '' : '' }); }
+    if (ruta === '/api/strava/desconectar' && m === 'POST') {
+      const t = JSON.parse(await db.uno('sec-strava') || 'null');
+      if (t) { await fetch(`${env.STRAVA_URL}/oauth/deauthorize`, { method: 'POST', headers: { authorization: 'Bearer ' + t.at } }).catch(() => null); await db.borrar('sec-strava'); }
+      return json({ ok: true });
+    }
+    const rr = /^\/api\/strava\/ruta$/.exec(ruta);
+    if (rr && m === 'GET') {
+      let id = await stravaRouteId(env, (url.searchParams.get('u') || '').trim().slice(0, 300));
+      if (!id) return json({ error: 'No reconozco ese enlace. Tiene que ser de una ruta de Strava, como strava.com/routes/123…' }, 400);
+      let t = JSON.parse(await db.uno('sec-strava') || 'null');
+      if (!t) return json({ error: 'Primero conecta Strava.', strava: 'conectar' }, 409);
+      if (t.exp - 300 < Date.now() / 1000) { const r = await stravaToken(env, { grant_type: 'refresh_token', refresh_token: t.rt }); if (!r.ok) { if (r.mal) await db.borrar('sec-strava'); return json({ error: r.mal ? 'La conexión con Strava ha caducado. Vuelve a conectarla.' : 'Strava no responde: ' + r.error, strava: r.mal ? 'conectar' : '' }, r.mal ? 409 : 502); } t = { ...r.tok, nombre: r.tok.nombre || t.nombre }; await db.poner('sec-strava', JSON.stringify(t)); }
+      const h = { authorization: 'Bearer ' + t.at };
+      let meta, gpx;
+      try { [meta, gpx] = await Promise.all([fetch(`${env.STRAVA_URL}/api/v3/routes/${id}`, { headers: h }), fetch(`${env.STRAVA_URL}/api/v3/routes/${id}/export_gpx`, { headers: h })]); } catch { return json({ error: 'No se ha podido hablar con Strava. Prueba en un rato.' }, 502); }
+      if (meta.status === 404 || gpx.status === 404) return json({ error: 'Esa ruta no existe o es privada de otra persona.' }, 404);
+      if (meta.status === 401 || meta.status === 403) return json({ error: 'Strava no deja ver esa ruta con tu cuenta. Si es privada de otra persona, pídele que la haga pública.' }, 403);
+      if (meta.status === 429 || gpx.status === 429) return json({ error: 'Strava pide esperar unos minutos antes de traer más rutas.' }, 429);
+      if (!meta.ok || !gpx.ok) return json({ error: 'Strava ha dado un error (' + (meta.ok ? gpx.status : meta.status) + ').' }, 502);
+      const o = await meta.json().catch(() => ({})), txt = await gpx.text();
+      if (txt.length > 8e6) return json({ error: 'La ruta es demasiado grande.' }, 413);
+      return json({ id, name: String(o.name || 'Ruta de Strava').slice(0, 80), kind: o.sub_type === 2 || o.sub_type === 4 ? 'btt' : 'road', gpx: txt });
+    }
+    return json({ error: 'No encontrado.' }, 404);
+  }
   if (ruta.startsWith('/api/intervals/')) {
     if (!env.INTERVALS_API_KEY) return json({ error: 'Falta configurar INTERVALS_API_KEY.' }, 503);
     if (ruta === '/api/intervals/salidas' && m === 'GET') {
@@ -179,10 +227,28 @@ async function api(req, env, url) {
 /* los espacios o saltos de línea que se cuelan al pegar un secreto no cuentan */
 const limpio = v => typeof v === 'string' ? v.normalize('NFC').trim() : '';
 /* admite la clave pegada con comillas, espacios o el nombre delante */
+/* Strava: pedir o renovar el token. Devuelve { ok, tok } o { ok: false, error, mal } (mal: hay que volver a conectar) */
+const stravaToken = async (env, extra) => {
+  let r; try { r = await fetch(`${env.STRAVA_URL}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: env.STRAVA_CLIENT_ID, client_secret: env.STRAVA_CLIENT_SECRET, ...extra }) }); } catch { return { ok: false, error: 'sin conexión' }; }
+  const o = await r.json().catch(() => null);
+  if (!r.ok || !o || !o.access_token) return { ok: false, error: r.status === 401 ? 'revisa STRAVA_CLIENT_ID y STRAVA_CLIENT_SECRET' : 'error ' + r.status, mal: r.status === 400 || r.status === 401 };
+  const a = o.athlete || {};
+  return { ok: true, tok: { at: o.access_token, rt: o.refresh_token, exp: o.expires_at, nombre: [a.firstname, a.lastname].filter(Boolean).join(' ').slice(0, 60) } };
+};
+/* número de la ruta a partir del enlace; los enlaces cortos de la app del móvil (strava.app.link) se siguen hasta el largo */
+const stravaRouteId = async (env, u) => {
+  const pick = t => { const x = /strava\.com\/(?:[a-z-]+\/)?routes\/(\d{1,25})/i.exec(t || ''); return x ? x[1] : null; };
+  if (/^\d{6,25}$/.test(u)) return u;
+  const id = pick(u); if (id) return id;
+  let h; try { h = new URL(u).hostname; } catch { return null; }
+  if (!/(^|\.)strava\.app\.link$/.test(h) && h !== 'strava.app.link') return null;
+  try { let cur = u; for (let i = 0; i < 4; i++) { const r = await fetch(cur, { redirect: 'manual', headers: { 'user-agent': 'Mozilla/5.0 (plan-ciclista)' } }); const loc = r.headers.get('location'); const f = pick(loc) || pick(cur); if (f) return f; if (loc) { cur = new URL(loc, cur).href; if (!/^https:\/\/([\w-]+\.)*(strava\.app\.link|strava\.com)\//.test(cur)) return null; continue; } return pick(await r.text()); } } catch { return null; }
+  return null;
+};
 const limpiaClave = v => limpio(v).replace(/[^\x21-\x7e]/g, '').replace(/["'`]/g, '').replace(/^(INTERVALS_)?API_KEY[:=]/i, '');
 export default {
   async fetch(req, env0) {
-    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', SEARCH_URL: env0.SEARCH_URL || 'https://nominatim.openstreetmap.org', WX_URL: env0.WX_URL || 'https://api.open-meteo.com', APP_PASSWORD: limpio(env0.APP_PASSWORD), INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
+    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', SEARCH_URL: env0.SEARCH_URL || 'https://nominatim.openstreetmap.org', WX_URL: env0.WX_URL || 'https://api.open-meteo.com', APP_PASSWORD: limpio(env0.APP_PASSWORD), STRAVA_CLIENT_ID: limpiaClave(env0.STRAVA_CLIENT_ID), STRAVA_CLIENT_SECRET: limpiaClave(env0.STRAVA_CLIENT_SECRET), STRAVA_URL: env0.STRAVA_URL || 'https://www.strava.com', INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try { return await api(req, env, url); } catch (e) { return json({ error: e.intervals ? e.message : 'Error del servidor: ' + String(e && e.message || e).slice(0, 160) }, e.intervals ? 502 : 500); }
