@@ -67,13 +67,18 @@ const bring = async (from, to, c) => {
   }
 };
 const pull = async quiet => {
-  if (!cloud || !cloud.intervals || pull.on || !E.ready(prof())) return; pull.on = true;
+  if (!cloud || !(cloud.intervals || cloud.strava) || pull.on || !E.ready(prof())) return; pull.on = true;
   const c = { n: 0, bad: 0, strava: 0 };
   try {
     const rs = pick('ride'), last = rs.map(r => r.date).filter(x => x && x <= today).sort().pop(), d = last ? E.add(last, -14) : '', min = E.add(today, -42), redo = rs.some(r => r.iid && r.v !== E.AV && r.date >= min); // una salida con fecha futura (reloj del GPS mal) no debe cortar la búsqueda
     const from = !last || redo || d < min || d > today ? min : d; c.from = from;
-    await bring(from, today, c);
-    if (c.n || !quiet) toast((c.n ? c.n + (c.n === 1 ? ' salida nueva.' : ' salidas nuevas.') : `No hay salidas nuevas desde el ${fd(c.from)}.`) + (c.bad ? ` ${c.bad} no se han podido leer.` : '') + (!c.n && c.strava ? ` ${c.strava} llegan por Strava y no se pueden traer.` : ''));
+    if (cloud.intervals) await bring(from, today, c);
+    if (cloud.strava && (c.strava || !cloud.intervals)) {
+      if (!sv || sv === 'x' || sv.err) { try { sv = await call('strava/estado'); } catch (e) { sv = null; } }
+      if (sv && sv.conectado && sv.act) { try { await bringStrava(from, today, c); c.strava = 0; } catch (e) { if (e.login) throw e; if (e.strava) sv = null; c.serr = e.message; } }
+      else c.shint = sv && sv.conectado ? 'Para traerlas, en la pestaña Forma pulsa «Dar permiso a mis actividades de Strava» y deja marcado el permiso de ver tus actividades.' : 'Para traerlas, conecta Strava en la pestaña Rutas.';
+    }
+    if (c.n || !quiet || c.strava) toast((c.n ? c.n + (c.n === 1 ? ' salida nueva.' : ' salidas nuevas.') : `No hay salidas nuevas desde el ${fd(c.from)}.`) + (c.bad ? ` ${c.bad} no se han podido leer.` : '') + (c.strava ? ` ${c.strava} llegan a Intervals por Strava. ${c.serr ? 'Strava: ' + c.serr : c.shint || ''}` : ''));
   } catch (e) { if (!e.login) toast(e.message); } finally { pull.on = false; }
 };
 /* historial: de 30 en 30 días hacia atrás. Se puede parar y repetir; nunca duplica */
@@ -156,7 +161,7 @@ V.forma = s => {
   <p class="lg mut"><span><i style="background:var(--c1)"></i>Forma</span><span><i style="background:var(--c2)"></i>Fatiga</span><span>A la derecha de «hoy», lo que pasaría si cumples el plan</span></p><div class="ch" id="ch"><svg id="cv" role="img" aria-label="Evolución de forma y fatiga"></svg><div class="tip" id="tip" hidden></div></div>
   ${rs.length < 10 ? `<p class="mut">El punto de partida es una estimación con las ${p.prevHours} horas semanales que hacías. Con 4 a 6 semanas de salidas importadas será fiable.</p>` : ''}
   ${det('dtab', 'Ver los datos por semana', `<table><thead><tr><th>Semana</th><th class="n">Forma</th><th class="n">Fatiga</th><th class="n">Frescura</th></tr></thead><tbody>${s.ser.filter(x => E.dow(x.d) === 0).map(x => `<tr><td>${fd(x.d)}${x.d > today ? ' (previsto)' : ''}</td><td class="n">${Math.round(x.ctl)}</td><td class="n">${Math.round(x.atl)}</td><td class="n">${Math.round(x.tsb)}</td></tr>`).join('')}</tbody></table>`)}</section>
-  <section class="sec"><div class="g2"><div><h2>Añadir salidas</h2>${cloud && cloud.intervals ? '<p>Tus salidas de Intervals entran solas al abrir la app.</p><p><button class="b p" data-a="pull">Buscar ahora</button></p>' + `<label for="hm">Traer mi historial</label><div class="row" style="flex-wrap:nowrap;margin:6px 0 8px"><select id="hm">${opt({ 3: 'Últimos 3 meses', 6: 'Últimos 6 meses', 12: 'Último año', 24: 'Últimos 2 años', 0: 'Todo' }, ui.hm == null ? 12 : ui.hm)}</select>${hist && hist.on ? '<button class="b" data-a="hstop">Parar</button>' : '<button class="b" data-a="hist">Traer</button>'}</div><p class="mut" id="hs" role="status">${esc(hist ? hist.text : 'El último año puede tardar unos minutos.')}</p>` : ''}<p>Sube los .FIT del BiNavi, el 1030 o MyWhoosh. Puedes elegir varios a la vez. También vale .FIT.GZ.</p><div class="row"><label class="b p" for="ff" style="display:inline-flex;align-items:center;cursor:pointer">Elegir archivos</label><input type="file" id="ff" multiple accept=".fit,.gpx,.tcx,.gz,.csv" style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0"><label class="b" for="fd" style="display:inline-flex;align-items:center;cursor:pointer">Elegir carpeta</label><input type="file" id="fd" webkitdirectory multiple style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0">${imp && imp.on ? '<button class="b s" data-a="istop">Parar</button>' : ''}</div><p id="fs" role="status" style="margin-top:10px">${imp ? esc(imp.text) : '<span class="mut">.FIT, .GPX o .TCX, también comprimidos en .gz.</span>'}</p>${det('stv', 'Traer todo tu historial de Strava', '<p>1. En strava.com: Ajustes, Mi cuenta, «Descarga o elimina tu cuenta», y pide el archivo. Llega un enlace por correo.</p><p>2. En el ordenador, descomprime el .zip.</p><p>3. Aquí, pulsa <b>Elegir carpeta</b> y elige la carpeta descomprimida entera. La app usa <code>activities.csv</code> para quedarse solo con las salidas en bici y ponerles su nombre.</p><p class="mut">Miles de actividades pueden tardar un buen rato: deja la app abierta. Se puede parar y repetir; nunca duplica salidas. Las que ya estaban por Intervals se respetan.</p>')}</div>
+  <section class="sec"><div class="g2"><div><h2>Añadir salidas</h2>${cloud && cloud.intervals ? '<p>Tus salidas de Intervals entran solas al abrir la app.</p>' + stravaLine() + '<p><button class="b p" data-a="pull">Buscar ahora</button></p>' + `<label for="hm">Traer mi historial</label><div class="row" style="flex-wrap:nowrap;margin:6px 0 8px"><select id="hm">${opt({ 3: 'Últimos 3 meses', 6: 'Últimos 6 meses', 12: 'Último año', 24: 'Últimos 2 años', 0: 'Todo' }, ui.hm == null ? 12 : ui.hm)}</select>${hist && hist.on ? '<button class="b" data-a="hstop">Parar</button>' : '<button class="b" data-a="hist">Traer</button>'}</div><p class="mut" id="hs" role="status">${esc(hist ? hist.text : 'El último año puede tardar unos minutos.')}</p>` : ''}<p>Sube los .FIT del BiNavi, el 1030 o MyWhoosh. Puedes elegir varios a la vez. También vale .FIT.GZ.</p><div class="row"><label class="b p" for="ff" style="display:inline-flex;align-items:center;cursor:pointer">Elegir archivos</label><input type="file" id="ff" multiple accept=".fit,.gpx,.tcx,.gz,.csv" style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0"><label class="b" for="fd" style="display:inline-flex;align-items:center;cursor:pointer">Elegir carpeta</label><input type="file" id="fd" webkitdirectory multiple style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0">${imp && imp.on ? '<button class="b s" data-a="istop">Parar</button>' : ''}</div><p id="fs" role="status" style="margin-top:10px">${imp ? esc(imp.text) : '<span class="mut">.FIT, .GPX o .TCX, también comprimidos en .gz.</span>'}</p>${det('stv', 'Traer todo tu historial de Strava', '<p>1. En strava.com: Ajustes, Mi cuenta, «Descarga o elimina tu cuenta», y pide el archivo. Llega un enlace por correo.</p><p>2. En el ordenador, descomprime el .zip.</p><p>3. Aquí, pulsa <b>Elegir carpeta</b> y elige la carpeta descomprimida entera. La app usa <code>activities.csv</code> para quedarse solo con las salidas en bici y ponerles su nombre.</p><p class="mut">Miles de actividades pueden tardar un buen rato: deja la app abierta. Se puede parar y repetir; nunca duplica salidas. Las que ya estaban por Intervals se respetan.</p>')}</div>
   <div><h2>Tu objetivo, en números</h2>${fe ? `<p style="margin-bottom:4px"><span class="big" style="font-size:44px">${fe.ftp} W</span> de FTP estimado, ${dec(fe.ftp / p.weight, 2)} W/kg</p><p>Entre ${fe.low} y ${fe.top} W, confianza <b>${fe.conf}</b>. Sale de tus mejores 20 minutos${fe.old ? ' de los últimos 3 meses' : ''}: ${fe.b1200} W${fe.h ? ` a ${fe.h} ppm` : ''}, el ${fd(fe.date)}. ${fe.conf === 'alta' ? 'Por el pulso, fue un esfuerzo casi a tope.' : fe.h ? 'Por el pulso, no ibas a tope: el margen es mayor.' : 'Sin pulso no se sabe si ibas a tope.'}</p>${fe.ftp < p.ftp - 2 && fe.conf !== 'alta' ? `<p>El plan usa ${p.ftp} W. La estimación sale más baja, probablemente porque no ha habido un esfuerzo a tope, así que no lo cambies todavía: espera al test.</p>` : Math.abs(fe.ftp - p.ftp) > 2 ? `<p>Ahora el plan usa ${p.ftp} W.${fe.conf === 'baja' ? ' Con esta confianza, mejor espera al test.' : ''}</p><p><button class="b" data-a="ftp" data-v="${fe.ftp}" data-k="${fe.conf}">Usar ${fe.ftp} W</button></p>` : '<p>Coincide con el que usa el plan.</p>'}` : '<p>Para estimar tu FTP hace falta una salida reciente con potenciómetro y 20 minutos seguidos exigentes.</p>'}<table><thead><tr><th>Mejor de 6 semanas</th><th class="n">Vatios</th><th class="n">W/kg</th></tr></thead><tbody><tr><td>5 minutos</td><td class="n">${b5 || '–'}</td><td class="n">${b5 ? dec(b5 / p.weight, 2) : '–'}</td></tr><tr><td>20 minutos</td><td class="n">${b20 || '–'}</td><td class="n">${b20 ? dec(b20 / p.weight, 2) : '–'}</td></tr></tbody></table>${top('b1200').b1200 ? `<p class="mut" style="margin-top:10px">Lo mejor de todo lo guardado: ${top('b300').b300} W en 5 minutos (${my(top('b300'))}) y ${top('b1200').b1200} W en 20 (${my(top('b1200'))}).</p>` : ''}</div></div></section>
   <section class="sec"><h2>Cuánto aguantas tras los arreones</h2>${sg.length ? `<p>Potencia media en los dos minutos y medio después de cada arreón. La segunda cifra compara la última mitad de arreones con la primera: cerca de 100 % es que no te hundes.</p><table><thead><tr><th>Salida</th><th class="n">Arreones</th><th class="n">Después</th><th class="n">Aguante</th></tr></thead><tbody>${sg.map(r => `<tr><td>${fd(r.date)}</td><td class="n">${r.sn}</td><td class="n">${r.sw} W</td><td class="n">${r.sk} %</td></tr>`).join('')}</tbody></table>` : '<p>Aparecerá cuando importes una salida con al menos 4 arreones. La sesión «Aguantar tras el arreón» es la mejor para compararte, porque siempre es igual.</p>'}</section>
   <section class="sec g2"><div><h2>Apuntar un test</h2><p>FTP estimado: 95 % de los 20 minutos, hechos después de los 5 a tope.</p><div class="gf"><div><label for="t5">5 min <small>vatios</small></label><input id="t5" type="number" inputmode="numeric" min="80" max="700"></div><div><label for="t20">20 min <small>vatios</small></label><input id="t20" type="number" inputmode="numeric" min="80" max="600"></div></div><p style="margin-top:12px"><button class="b" data-a="test">Guardar y actualizar zonas</button></p>${pick('test').length ? `<table><tbody>${pick('test').sort((a, b) => b.date < a.date ? -1 : 1).map(t => `<tr><td>${fd(t.date)}</td><td class="n">${t.b5 ? t.b5 + ' W en 5 min' : ''}</td><td class="n">FTP ${t.ftp} W</td></tr>`).join('')}</tbody></table>` : ''}</div>
@@ -592,8 +597,9 @@ const importRoute = async (name, kind, raw, src) => {
   put('route-' + id, { name: nm, kind, snap: true, km: st ? Math.round(st.km * 10) / 10 : 0, up: st && st.up || 0, date: today, src });
   return id;
 };
-let sv = null; // estado de la conexión con Strava: null sin preguntar, 'x' preguntando, u { conectado, nombre }
-const svState = async () => { if (!cloud || !cloud.strava || sv) return; sv = 'x'; try { sv = await call('strava/estado'); } catch (e) { sv = { conectado: false, err: e.message }; } if (ui.tab === 'rutas' && !editing) draw(); };
+let sv = null;
+const stravaLine = () => { if (!cloud || !cloud.strava) return '<p class="mut">Las que llegan a Intervals por Strava no se pueden traer desde Intervals. Si activas Strava (en Rutas), la app las trae directamente de Strava.</p>'; if (!sv) setTimeout(svState); if (!sv || sv === 'x') return ''; return sv.conectado && sv.act ? '<p class="mut">Si alguna llega a Intervals por Strava, se trae directamente de Strava.</p>' : `<p class="mut">Las que llegan a Intervals por Strava se pueden traer directamente de Strava si das permiso.</p><p><button class="b" data-a="svcon">${sv.conectado ? 'Dar permiso a mis actividades de Strava' : 'Conectar Strava'}</button></p>`; }; // estado de la conexión con Strava: null sin preguntar, 'x' preguntando, u { conectado, nombre }
+const svState = async () => { if (!cloud || !cloud.strava || sv) return; sv = 'x'; try { sv = await call('strava/estado'); } catch (e) { sv = { conectado: false, err: e.message }; } if ((ui.tab === 'rutas' && !editing) || ui.tab === 'forma') draw(); };
 const rimpMsg = (t, bad) => { const el = $('rims'); if (el) { el.textContent = t; el.style.color = bad ? 'var(--c1)' : ''; } };
 const importSec = () => {
   let strava;
@@ -601,7 +607,7 @@ const importSec = () => {
   else if (!cloud.strava) strava = det('svh', 'Traer rutas con un enlace de Strava', `<p>Para pegar enlaces de Strava hay que activarlo una vez. Son unos 5 minutos y es gratis.</p><p>1. En <b>strava.com/settings/api</b> crea una aplicación. En «Dominio de devolución de llamada de autorización» pon <code>${esc(location.host)}</code>. El resto de campos, lo que quieras.</p><p>2. En Cloudflare, en tu worker, Configuración, Variables y secretos, añade dos secretos: <code>STRAVA_CLIENT_ID</code> con el «ID de cliente» y <code>STRAVA_CLIENT_SECRET</code> con el «Secreto de cliente».</p><p>3. Recarga la app y pulsa «Conectar Strava».</p>`);
   else if (!sv || sv === 'x') strava = '<p class="mut">Comprobando Strava…</p>';
   else if (!sv.conectado) strava = `<p><b>Desde un enlace de Strava</b></p><p>Conecta tu cuenta una vez y luego pega el enlace de cualquier ruta tuya o pública.</p><button class="b p" data-a="svcon">Conectar Strava</button>${sv.err ? `<p class="mut">${esc(sv.err)}</p>` : ''}`;
-  else strava = `<p><b>Desde un enlace de Strava</b> <span class="tg ok">Conectado${sv.nombre ? ': ' + esc(sv.nombre) : ''}</span></p><form id="svf" class="row" style="flex-wrap:nowrap;margin:6px 0"><label for="svu" class="sr">Enlace de la ruta de Strava</label><input id="svu" type="url" inputmode="url" placeholder="https://www.strava.com/routes/…" autocomplete="off" enterkeyhint="go"><button class="b p">Traer</button></form><p class="mut">Funciona con tus rutas y con las públicas de otros. En el móvil: en la ruta de Strava, Compartir, Copiar enlace, y lo pegas aquí. <button class="b s" data-a="svoff" style="min-height:32px;padding:2px 10px;margin-left:4px">Desconectar Strava</button></p>`;
+  else strava = `<p><b>Desde un enlace de Strava</b> <span class="tg ok">Conectado${sv.nombre ? ': ' + esc(sv.nombre) : ''}</span></p>${sv.act ? '' : '<div class="note"><p>Falta un permiso para traer también tus salidas de Strava cuando no llegan por Intervals.</p><button class="b" data-a="svcon" style="border-color:#18171b">Dar permiso a mis actividades</button></div>'}<form id="svf" class="row" style="flex-wrap:nowrap;margin:6px 0"><label for="svu" class="sr">Enlace de la ruta de Strava</label><input id="svu" type="url" inputmode="url" placeholder="https://www.strava.com/routes/…" autocomplete="off" enterkeyhint="go"><button class="b p">Traer</button></form><p class="mut">Funciona con tus rutas y con las públicas de otros. En el móvil: en la ruta de Strava, Compartir, Copiar enlace, y lo pegas aquí. <button class="b s" data-a="svoff" style="min-height:32px;padding:2px 10px;margin-left:4px">Desconectar Strava</button></p>`;
   return `<section class="sec"><h2>Traer una ruta</h2>${strava}<div style="margin-top:14px"><p><b>Desde un archivo</b></p><label class="b" for="rimp" style="display:inline-flex;align-items:center;cursor:pointer">Importar GPX, TCX o FIT</label><input type="file" id="rimp" accept=".gpx,.tcx,.fit,.gz,application/gpx+xml" style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0"><p class="mut" style="margin-top:8px">Sirve para rutas de Strava, Garmin, Komoot, Wikiloc o tu BiNavi. Se guarda como una ruta tuya, que puedes editar y descargar en GPX.</p></div><p id="rims" role="status" style="font-weight:600;min-height:1.5em;margin-top:6px"></p></section>`;
 };
 V.rutas = s => {
@@ -855,7 +861,7 @@ const A = {
   greset: () => { put('gym-' + ui.date, null); ui.gl = null; },
   gdelown: (v, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Borrar? Pulsa otra vez'; return; } put('meta-gymex', { l: gymOwn().filter(x => x.id !== v) }); toast('Ejercicio borrado de la biblioteca.'); },
   rgo: v => { const x = ed.found && ed.found[+v]; if (x && emap) { emap.setView([x.la, x.lo], 13); $('rsr').innerHTML = ''; $('emap').scrollIntoView({ behavior: 'smooth', block: 'center' }); } },
-  svcon: async () => { rimpMsg('Abriendo Strava…'); try { const o = await call('strava/conectar', 'POST'); location.href = o.url; } catch (e) { if (!e.login) rimpMsg('No se ha podido conectar: ' + e.message, true); } },
+  svcon: async () => { toast('Abriendo Strava…'); try { const o = await call('strava/conectar', 'POST'); location.href = o.url; } catch (e) { if (!e.login) toast('No se ha podido conectar con Strava: ' + e.message); } },
   svoff: async (v, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Desconectar? Pulsa otra vez'; return; } try { await call('strava/desconectar', 'POST'); } catch (e) { /* da igual */ } sv = null; toast('Strava desconectado.'); draw(); },
   rnew: () => openEditor(null), ropen: v => openEditor(v),
   rback: () => A.tab('rutas'),
@@ -922,9 +928,39 @@ const restore = async (o, ks) => {
 };
 const addRide = async (b, iid, ftp) => { // true si es nueva
   const u = new Uint8Array(b); if (u[0] === 31 && u[1] === 139) b = await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-  const r = E.analyse(E.parse(b), ftp ? { ...prof(), ftp } : prof()), old = Object.keys(D).find(i => i.startsWith('ride-') && Math.abs(D[i].start - r.start) < 600);
-  if (old) { const o = D[old], id = o.iid || iid; if (o.v !== E.AV) put(old, id ? { ...r, iid: id } : r); else if (iid && !o.iid) put(old, { ...o, iid }); return false; }
-  put('ride-' + r.start, iid ? { ...r, iid } : r); return true;
+  return addRideO(E.parse(b), iid, ftp);
+};
+const addRideO = (o0, iid, ftp, sid) => {
+  const r = E.analyse(o0, ftp ? { ...prof(), ftp } : prof()), old = Object.keys(D).find(i => i.startsWith('ride-') && Math.abs(D[i].start - r.start) < 600), tag = { ...(iid ? { iid } : {}), ...(sid ? { sid } : {}) };
+  if (old) { const o = D[old], id = o.iid || iid; if (o.v !== E.AV) put(old, id ? { ...r, ...tag, iid: id } : { ...r, ...tag }); else if (iid && !o.iid) put(old, { ...o, iid }); return false; }
+  put('ride-' + r.start, { ...r, ...tag }); return true;
+};
+/* salida de Strava (datos segundo a segundo) al mismo formato que un .FIT */
+const stravaRec = j => {
+  const t0 = Math.round(j.start / 1000), rec = [], s = 2147483648 / 180;
+  for (let i = 0; i < j.time.length; i++) {
+    const r = { 253: t0 + j.time[i] - 631065600 }, ll = j.latlng && j.latlng[i];
+    if (j.dist && j.dist[i] != null) r[5] = Math.round(j.dist[i] * 100);
+    if (ll && ll.length === 2) { r[0] = Math.round(ll[0] * s); r[1] = Math.round(ll[1] * s); }
+    if (j.alt && j.alt[i] != null) r[78] = Math.round((j.alt[i] + 500) * 5);
+    if (j.watts && j.watts[i] != null) r[7] = Math.round(j.watts[i]);
+    if (j.hr && j.hr[i] != null) r[3] = Math.round(j.hr[i]);
+    if (j.cad && j.cad[i] != null) r[4] = Math.round(j.cad[i]);
+    rec.push(r);
+  }
+  if (rec.length < 10) throw Error('Esa salida no tiene datos');
+  return { rec, ses: [], sport: j.sport };
+};
+/* las salidas que Intervals no puede dar (llegaron por Strava), directamente de Strava */
+const bringStrava = async (from, to, c) => {
+  const l = (await call(`strava/actividades?desde=${from}&hasta=${to}`)).salidas, skip = new Set((D['meta-skip'] || {}).ids || []), have = pick('ride').map(r => r.start);
+  for (const x of l) {
+    if (c.stop) return;
+    if (skip.has('s' + x.id) || skipY(x.fecha) || have.some(st => Math.abs(st - (x.start - 631065600)) < 600)) continue;
+    try { if (addRideO(stravaRec(await call('strava/actividad/' + x.id)), null, 0, 's' + x.id)) c.n++; }
+    catch (e) { if (e.login || e.strava || /conexión|esperar|responde|hablar/.test(e.message)) throw e; c.bad++; put('meta-skip', { ids: [...((D['meta-skip'] || {}).ids || []), 's' + x.id].slice(-3000) }); }
+  }
+  c.viaS = true;
 };
 /* importación masiva (exportación de Strava y otros): por tandas, sin repintar en cada salida */
 let imp = null;
