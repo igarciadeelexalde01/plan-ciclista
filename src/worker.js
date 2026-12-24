@@ -80,7 +80,7 @@ async function api(req, env, url) {
     if (!/(^|,)read(,|$)/.test(url.searchParams.get('scope') || '')) return pag('Hace falta marcar el permiso de ver tus datos públicos. Vuelve a intentarlo.');
     const r = await stravaToken(env, { grant_type: 'authorization_code', code });
     if (!r.ok) return pag('Strava no ha aceptado la conexión: ' + r.error);
-    await db.poner('sec-strava', JSON.stringify(r.tok));
+    await db.poner('sec-strava', JSON.stringify({ ...r.tok, act: /activity:read/.test(url.searchParams.get('scope') || '') }));
     return pag('Strava conectado. Volviendo a la app…', true);
   }
   if (!await sesion(req, env)) return json({ error: 'Hace falta entrar.', login: true }, 401);
@@ -172,21 +172,55 @@ async function api(req, env, url) {
       const st = [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, '0')).join('');
       await db.poner('sec-oauth', JSON.stringify({ s: st, t: Date.now() + 6e5 }));
       const back = url.origin + '/api/strava/vuelta';
-      return json({ url: `${env.STRAVA_URL}/oauth/authorize?client_id=${encodeURIComponent(env.STRAVA_CLIENT_ID)}&redirect_uri=${encodeURIComponent(back)}&response_type=code&approval_prompt=auto&scope=read,read_all&state=${st}` });
+      return json({ url: `${env.STRAVA_URL}/oauth/authorize?client_id=${encodeURIComponent(env.STRAVA_CLIENT_ID)}&redirect_uri=${encodeURIComponent(back)}&response_type=code&approval_prompt=auto&scope=read,read_all,activity:read_all&state=${st}` });
     }
-    if (ruta === '/api/strava/estado' && m === 'GET') { const t = JSON.parse(await db.uno('sec-strava') || 'null'); return json({ conectado: !!t, nombre: t ? t.nombre || '' : '' }); }
+    if (ruta === '/api/strava/estado' && m === 'GET') { const t = JSON.parse(await db.uno('sec-strava') || 'null'); return json({ conectado: !!t, nombre: t ? t.nombre || '' : '', act: !!(t && t.act) }); }
     if (ruta === '/api/strava/desconectar' && m === 'POST') {
       const t = JSON.parse(await db.uno('sec-strava') || 'null');
       if (t) { await fetch(`${env.STRAVA_URL}/oauth/deauthorize`, { method: 'POST', headers: { authorization: 'Bearer ' + t.at } }).catch(() => null); await db.borrar('sec-strava'); }
       return json({ ok: true });
     }
+    /* token válido, renovándolo si hace falta; si no se puede, la respuesta de error */
+    const tokOk = async () => {
+      let t = JSON.parse(await db.uno('sec-strava') || 'null');
+      if (!t) return json({ error: 'Primero conecta Strava.', strava: 'conectar' }, 409);
+      if (t.exp - 300 < Date.now() / 1000) { const r = await stravaToken(env, { grant_type: 'refresh_token', refresh_token: t.rt }); if (!r.ok) { if (r.mal) await db.borrar('sec-strava'); return json({ error: r.mal ? 'La conexión con Strava ha caducado. Vuelve a conectarla.' : 'Strava no responde: ' + r.error, strava: r.mal ? 'conectar' : '' }, r.mal ? 409 : 502); } t = { ...r.tok, nombre: r.tok.nombre || t.nombre, act: t.act }; await db.poner('sec-strava', JSON.stringify(t)); }
+      return t;
+    };
+    const sget = async (t, path) => { let r; try { r = await fetch(`${env.STRAVA_URL}/api/v3${path}`, { headers: { authorization: 'Bearer ' + t.at } }); } catch { return { err: json({ error: 'No se ha podido hablar con Strava. Prueba en un rato.' }, 502) }; }
+      if (r.status === 429) return { err: json({ error: 'Strava pide esperar unos minutos antes de traer más.' }, 429) };
+      if (r.status === 401 || r.status === 403) return { err: json({ error: 'Strava no da permiso para ver tus actividades. Vuelve a conectar Strava y deja marcada la casilla de ver tus actividades.', strava: 'conectar' }, 409) };
+      if (!r.ok) return { err: json({ error: 'Strava ha dado un error (' + r.status + ').' }, 502) };
+      return { o: await r.json().catch(() => null) }; };
+    /* salidas en bici de Strava entre dos fechas */
+    if (ruta === '/api/strava/actividades' && m === 'GET') {
+      const a = url.searchParams.get('desde') || '', b = url.searchParams.get('hasta') || '';
+      if (!FECHA.test(a) || !FECHA.test(b)) return json({ error: 'Fechas no válidas.' }, 400);
+      const t = await tokOk(); if (t instanceof Response) return t;
+      const after = Math.floor(Date.parse(a + 'T00:00:00Z') / 1000) - 86400, before = Math.floor(Date.parse(b + 'T00:00:00Z') / 1000) + 2 * 86400, out = [];
+      for (let pg = 1; pg <= 5; pg++) {
+        const g = await sget(t, `/athlete/activities?after=${after}&before=${before}&per_page=100&page=${pg}`); if (g.err) return g.err;
+        const l = Array.isArray(g.o) ? g.o : [];
+        for (const x of l) if (/ride/i.test(x.sport_type || x.type || '') && !/^e/i.test(x.sport_type || '') && !x.manual) out.push({ id: String(x.id), fecha: String(x.start_date_local || '').slice(0, 10), start: Math.round(Date.parse(x.start_date) / 1000), name: String(x.name || '').slice(0, 80) });
+        if (l.length < 100) break;
+      }
+      return json({ salidas: out.filter(x => x.fecha >= a && x.fecha <= b) });
+    }
+    /* una salida de Strava con sus datos segundo a segundo */
+    const sa = /^\/api\/strava\/actividad\/(\d{1,20})$/.exec(ruta);
+    if (sa && m === 'GET') {
+      const t = await tokOk(); if (t instanceof Response) return t;
+      const [x, st] = await Promise.all([sget(t, `/activities/${sa[1]}`), sget(t, `/activities/${sa[1]}/streams?keys=time,latlng,altitude,heartrate,cadence,watts,distance&key_by_type=true`)]);
+      if (x.err) return x.err; if (st.err) return st.err;
+      const o = x.o || {}, k = st.o || {}, v = n => k[n] && Array.isArray(k[n].data) ? k[n].data : null;
+      if (!v('time')) return json({ error: 'Esa salida no tiene datos segundo a segundo.' }, 422);
+      return json({ start: Date.parse(o.start_date), sport: o.sport_type || o.type || 'Ride', name: String(o.name || '').slice(0, 80), time: v('time'), latlng: v('latlng'), alt: v('altitude'), hr: v('heartrate'), cad: v('cadence'), watts: v('watts'), dist: v('distance') });
+    }
     const rr = /^\/api\/strava\/ruta$/.exec(ruta);
     if (rr && m === 'GET') {
       let id = await stravaRouteId(env, (url.searchParams.get('u') || '').trim().slice(0, 300));
       if (!id) return json({ error: 'No reconozco ese enlace. Tiene que ser de una ruta de Strava, como strava.com/routes/123…' }, 400);
-      let t = JSON.parse(await db.uno('sec-strava') || 'null');
-      if (!t) return json({ error: 'Primero conecta Strava.', strava: 'conectar' }, 409);
-      if (t.exp - 300 < Date.now() / 1000) { const r = await stravaToken(env, { grant_type: 'refresh_token', refresh_token: t.rt }); if (!r.ok) { if (r.mal) await db.borrar('sec-strava'); return json({ error: r.mal ? 'La conexión con Strava ha caducado. Vuelve a conectarla.' : 'Strava no responde: ' + r.error, strava: r.mal ? 'conectar' : '' }, r.mal ? 409 : 502); } t = { ...r.tok, nombre: r.tok.nombre || t.nombre }; await db.poner('sec-strava', JSON.stringify(t)); }
+      const t = await tokOk(); if (t instanceof Response) return t;
       const h = { authorization: 'Bearer ' + t.at };
       let meta, gpx;
       try { [meta, gpx] = await Promise.all([fetch(`${env.STRAVA_URL}/api/v3/routes/${id}`, { headers: h }), fetch(`${env.STRAVA_URL}/api/v3/routes/${id}/export_gpx`, { headers: h })]); } catch { return json({ error: 'No se ha podido hablar con Strava. Prueba en un rato.' }, 502); }
