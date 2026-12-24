@@ -70,9 +70,10 @@ const pull = async quiet => {
   if (!cloud || !cloud.intervals || pull.on || !E.ready(prof())) return; pull.on = true;
   const c = { n: 0, bad: 0, strava: 0 };
   try {
-    const rs = pick('ride'), last = rs.map(r => r.date).sort().pop(), d = last ? E.add(last, -14) : '', min = E.add(today, -42), redo = rs.some(r => r.iid && r.v !== E.AV && r.date >= min);
-    await bring(!last || redo || d < min ? min : d, today, c);
-    if (c.n || !quiet) toast((c.n ? c.n + (c.n === 1 ? ' salida nueva.' : ' salidas nuevas.') : 'No hay salidas nuevas.') + (c.bad ? ` ${c.bad} no se han podido leer.` : '') + (!c.n && c.strava ? ` ${c.strava} llegan por Strava y no se pueden traer.` : ''));
+    const rs = pick('ride'), last = rs.map(r => r.date).filter(x => x && x <= today).sort().pop(), d = last ? E.add(last, -14) : '', min = E.add(today, -42), redo = rs.some(r => r.iid && r.v !== E.AV && r.date >= min); // una salida con fecha futura (reloj del GPS mal) no debe cortar la búsqueda
+    const from = !last || redo || d < min || d > today ? min : d; c.from = from;
+    await bring(from, today, c);
+    if (c.n || !quiet) toast((c.n ? c.n + (c.n === 1 ? ' salida nueva.' : ' salidas nuevas.') : `No hay salidas nuevas desde el ${fd(c.from)}.`) + (c.bad ? ` ${c.bad} no se han podido leer.` : '') + (!c.n && c.strava ? ` ${c.strava} llegan por Strava y no se pueden traer.` : ''));
   } catch (e) { if (!e.login) toast(e.message); } finally { pull.on = false; }
 };
 /* historial: de 30 en 30 días hacia atrás. Se puede parar y repetir; nunca duplica */
