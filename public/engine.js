@@ -1,7 +1,7 @@
 /* Motor del plan: fechas, zonas, sesiones, ajustes, carga, archivos FIT/ZWO. Sin acceso a la pantalla. */
 (function (root) {
 'use strict';
-const E = { V: 5 }; // app.js comprueba esta versión
+const E = { V: 6 }; // app.js comprueba esta versión
 /* ---------- fechas (cadenas AAAA-MM-DD) ---------- */
 const p2 = n => String(n).padStart(2, '0');
 E.local = (d = new Date()) => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
@@ -170,6 +170,17 @@ E.day = (s, date, adjust = true) => {
       if (pain >= 4) { if (b.gym) { b.gym = 'core'; msg.push('Por el dolor, en el gimnasio solo core, y solo lo que no moleste.'); } if (K[b.kind].f || b.kind === 'fondosprint') { b = { ...b, kind: 'suave', o: {}, min: Math.min(b.min, 90) }; msg.push('Por el dolor, la sesión dura pasa a rodaje suave.'); } }
       if (sc < 2.5) { if (b.min > 0) { b = { ...b, kind: K[b.kind].f || b.kind === 'fondosprint' ? 'suave' : b.kind, o: {}, min: Math.max(40, Math.round(b.min * .65 / 5) * 5) }; msg.push('Vas muy cargado: hoy suave y más corto.'); } if (b.gym) b.gym = 'core'; }
       else if (sc < 3.3 && (K[b.kind].f || b.kind === 'fondosprint')) { if (b.kind === 'largafin') { b = { ...b, kind: 'larga' }; msg.push('No vas del todo fresco: la larga se queda sin final fuerte.'); } else if (b.kind === 'test') msg.push('Para el test conviene ir fresco. Si puedes, muévelo uno o dos días.'); else { b = { ...b, o: { ...b.o, light: true } }; msg.push('No vas del todo fresco: una serie menos.'); } }
+    }
+  }
+  /* pulsera (sueño, pulso en reposo, VFC): solo hoy, y si no lo has desactivado */
+  const w = adjust && date === s.today && !stop && s.well && s.well.lvl && !(c && c.nw) && b.min > 0 ? s.well : null;
+  if (w) {
+    const why = w.why.join(', ');
+    if (w.lvl >= 2 && (K[b.kind].f || b.kind === 'fondosprint')) { b = { ...b, kind: 'suave', o: {}, min: Math.min(b.min, 90) }; msg.push(`La pulsera marca poca recuperación (${why}): la sesión dura pasa a rodaje suave.`); }
+    else if (K[b.kind].f && !(b.o && b.o.light)) {
+      if (b.kind === 'test') msg.push(`La pulsera marca que no estás del todo recuperado (${why}). Para el test conviene ir fresco: si puedes, muévelo.`);
+      else if (b.kind === 'largafin') { b = { ...b, kind: 'larga' }; msg.push(`La pulsera marca que no estás del todo recuperado (${why}): la larga se queda sin final fuerte.`); }
+      else { b = { ...b, o: { ...b.o, light: true } }; msg.push(`La pulsera marca que no estás del todo recuperado (${why}): una serie menos.`); }
     }
   }
   if (adjust && s.tsb != null && s.tsb < -35 && date === s.today && K[b.kind].f && b.kind !== 'test') { b = { ...b, o: { ...b.o, light: true } }; msg.push('Acumulas mucha fatiga: una serie menos.'); }

@@ -28,7 +28,7 @@ const byDate = k => Object.fromEntries(Object.keys(D).filter(i => i.startsWith(k
 const prof = () => ({ ...E.defaults(), ...(D.profile || {}) });
 let today = E.local();
 const state = () => {
-  const p = prof(), s = { p, today, races: pick('race'), ov: byDate('ov'), checks: byDate('ck'), logs: byDate('log'), rides: pick('ride'), weekDone: {}, ind: (D['meta-rodillo'] || {}).d || {} };
+  const p = prof(), s = { p, today, races: pick('race'), ov: byDate('ov'), checks: byDate('ck'), logs: byDate('log'), rides: pick('ride'), weekDone: {}, ind: (D['meta-rodillo'] || {}).d || {}, well: wellEval() };
   if (!E.ready(p)) return s;
   const rd = {}; s.rides.forEach(r => rd[r.date] = (rd[r.date] || 0) + r.sec / 60);
   for (let m = E.monday(p.planStart); E.add(m, 6) < today; m = E.add(m, 7)) {
@@ -115,6 +115,55 @@ const steps = (a, p) => `<table><thead><tr><th>Bloque</th><th class="n">Tiempo</
 const rowRide = (r, del) => `<tr><td>${fd(r.date)}${r.date.slice(0, 4) !== today.slice(0, 4) ? ' ' + r.date.slice(0, 4) : ''}<br><span class="mut">${dec(r.km, 0)} km · ${r.up} m</span></td><td class="n">${hm(Math.round(r.sec / 60))}<br><span class="mut">carga ${r.tss}</span></td><td class="n">${r.np ? r.np + ' W' : '–'}<br><span class="mut">${r.hr ? r.hr + ' ppm' : ''}</span></td><td class="n"><button class="b s" data-a="ride" data-v="${esc(r.id)}" aria-label="Analizar la salida del ${fd(r.date)}">Analizar</button></td></tr>`;
 const det = (id, t, h) => `<details id="${id}"${ui.open[id] ? ' open' : ''}><summary>${t}</summary>${h}</details>`;
 
+/* ---------- pulsera: sueño, pulso en reposo y VFC que llegan a Intervals (Amazfit Helio u otra) ---------- */
+const WELL = () => (D['meta-well'] || {}).d || {};
+const wellLoad = async () => {
+  if (!cloud || !cloud.intervals || wellLoad.busy || (wellLoad.t && Date.now() - wellLoad.t < 18e5)) return;
+  wellLoad.busy = true; wellLoad.t = Date.now();
+  try {
+    const old = WELL(), have = Object.keys(old).length, o = await call(`intervals/bienestar?desde=${E.add(today, have ? -10 : -90)}&hasta=${today}`), d = { ...old };
+    for (const x of o.dias || []) d[x.d] = { r: x.r, h: x.h, s: x.s, q: x.q, st: x.st };
+    for (const k in d) if (k < E.add(today, -120)) delete d[k];
+    if (JSON.stringify(d) !== JSON.stringify(old)) put('meta-well', { d });
+  } catch (e) { /* sin pulsera o Intervals sin datos: no pasa nada */ }
+  wellLoad.busy = false;
+};
+const mean = a => a.reduce((x, y) => x + y, 0) / a.length;
+/* hoy comparado con los 14 días anteriores. lvl 0 bien, 1 algo justo, 2 poca recuperación */
+const wellEval = () => {
+  const W = WELL(), t = W[today]; if (!t) return null;
+  const prev = k => Array.from({ length: 14 }, (_, i) => W[E.add(today, -1 - i)]).filter(x => x && x[k] > 0).map(x => x[k]);
+  const b = { r: prev('r'), h: prev('h') }, o = { t, base: {}, why: [], warn: [], lvl: 0 };
+  let strong = 0, mild = 0;
+  if (t.h && b.h.length >= 5) { const m = o.base.h = mean(b.h), f = t.h / m; if (f < .85) { strong++; o.why.push('VFC baja'); } else if (f < .93) { mild++; o.why.push('VFC algo baja'); } }
+  if (t.r && b.r.length >= 5) { const m = o.base.r = mean(b.r), dd = t.r - m; if (dd >= 7) { strong++; o.why.push('pulso en reposo alto'); } else if (dd >= 4) { mild++; o.why.push('pulso en reposo algo alto'); } }
+  if (t.s) { if (t.s < 5) { strong++; o.why.push('has dormido menos de 5 h'); } else if (t.s < 6) { mild++; o.why.push('has dormido menos de 6 h'); } }
+  o.lvl = strong || mild >= 2 ? 2 : mild ? 1 : 0;
+  o.learning = b.h.length < 5 && b.r.length < 5;
+  return o;
+};
+const wellCard = ck => {
+  const w = wellEval(), any = Object.keys(WELL()).length;
+  if (!any) return '';
+  if (!w) return `<div class="wl"><b>Pulsera</b><p class="mut" style="margin:4px 0 0">Todavía no han llegado los datos de anoche. Abre Zepp en el móvil para que sincronice; Intervals los recoge en un rato.</p></div>`;
+  const t = w.t, sg = (v, m, d) => m == null ? '' : ` <span class="mut">(media ${Math.round(m)}${d ? ', ' + (v - m >= 0 ? '+' : '−') + Math.abs(Math.round(v - m)) : ''})</span>`;
+  const rows = [t.s ? `<li>Sueño: <b>${dec(t.s, 1)} h</b>${t.q ? ` <span class="mut">(puntuación ${t.q})</span>` : ''}</li>` : '', t.r ? `<li>Pulso en reposo: <b>${t.r}</b>${sg(t.r, w.base.r, 1)}</li>` : '', t.h ? `<li>VFC: <b>${t.h} ms</b>${w.base.h ? ` <span class="mut">(media ${Math.round(w.base.h)}, ${Math.round((t.h / w.base.h - 1) * 100) >= 0 ? '+' : '−'}${Math.abs(Math.round((t.h / w.base.h - 1) * 100))} %)</span>` : ''}</li>` : ''].join('');
+  const st = w.lvl === 2 ? ['wa', 'Poca recuperación: ' + w.why.join(', ') + '.'] : w.lvl === 1 ? ['md', 'Recuperación justa: ' + w.why.join(', ') + '.'] : ['ok', w.learning ? 'La app está aprendiendo tus valores normales: en unos días podrá comparar.' : 'Recuperado: valores dentro de lo normal.'];
+  return `<div class="wl"><b>Pulsera</b><ul>${rows}</ul><p class="tg ${st[0]}" style="white-space:normal;display:block;margin:6px 0 0">${esc(st[1])}</p>${w.lvl ? `<label class="ck" style="margin-top:8px"><input type="checkbox" id="nw"${ck.nw ? ' checked' : ''}><span>Hoy no tener en cuenta la pulsera</span></label>` : ''}</div>`;
+};
+/* gráfica sencilla de los últimos 30 días para Forma */
+const wellChart = () => {
+  const W = WELL(), days = Array.from({ length: 30 }, (_, i) => E.add(today, i - 29)), have = days.filter(d => W[d]);
+  if (have.length < 2) return '';
+  const line = (k, name, unit, inv) => {
+    const v = days.map(d => W[d] && W[d][k] > 0 ? W[d][k] : null), n = v.filter(x => x != null); if (n.length < 2) return '';
+    const lo = Math.min(...n), hi = Math.max(...n), pad = Math.max(1, (hi - lo) * .15), y0 = lo - pad, y1 = hi + pad, X = i => 8 + i * (284 / 29), Y = x => 70 - (x - y0) / (y1 - y0) * 60;
+    let dp = '', pen = false; v.forEach((x, i) => { if (x == null) { pen = false; return; } dp += (pen ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(x).toFixed(1); pen = true; });
+    const m = mean(n), last = n[n.length - 1];
+    return `<div><p style="margin:10px 0 2px"><b>${name}</b> <span class="mut">últimos 30 días · media ${dec(m, k === 's' ? 1 : 0)} ${unit} · último ${dec(last, k === 's' ? 1 : 0)} ${unit}${inv ? ' · más bajo es mejor' : ''}</span></p><svg viewBox="0 0 300 78" class="wch" role="img" aria-label="${name}: media ${dec(m, 1)} ${unit}, último ${dec(last, 1)} ${unit}"><line x1="8" x2="292" y1="${Y(m).toFixed(1)}" y2="${Y(m).toFixed(1)}" class="wm"/><path d="${dp}" class="wp"/>${v.map((x, i) => x == null ? '' : `<circle cx="${X(i).toFixed(1)}" cy="${Y(x).toFixed(1)}" r="2.2"><title>${fd(days[i])}: ${dec(x, 1)} ${unit}</title></circle>`).join('')}</svg></div>`;
+  };
+  return `<section class="sec"><h2>Recuperación</h2><p class="mut">Datos de tu pulsera a través de Intervals. La línea gris es tu media.</p>${line('h', 'VFC', 'ms')}${line('r', 'Pulso en reposo', 'ppm', true)}${line('s', 'Sueño', 'h')}</section>`;
+};
 const V = {};
 V.hoy = s => {
   const p = s.p, dt = ui.date, q = E.day(s, dt), ses = q.ses, log = s.logs[dt], ck = s.checks[dt] || {}, rides = s.rides.filter(r => r.date === dt), ph = E.PHASE[q.ph.key];
@@ -132,7 +181,7 @@ V.hoy = s => {
   ${wxWarn(dt, q, has)}
   ${has ? `<h2>${q.ind ? 'La sesión, en rodillo' : 'La sesión'}</h2>${q.ind ? `<p>${q.road ? `Acortada de ${hm(q.road)} a ${hm(ses.min)}, porque en rodillo casi no dejas de pedalear. ` : 'Dura lo mismo que en carretera. '}${E.flat(ses.steps).some(x => x.max) ? '<b>Quita el modo ERG</b> en los tramos a tope.' : 'Puedes usar el modo ERG.'} Ventilador, agua y levántate del sillín cada 10 o 15 minutos.</p>` : ''}${steps(ses.steps, p)}${q.ind ? '' : '<p class="mut" style="margin-top:10px">En BTT manda el esfuerzo: usa los vatios como guía y respeta los tiempos.</p>'}` : `<h2>${q.race ? 'La carrera' : 'Descanso'}</h2><p>${q.race ? esc(RT[q.race.type]) + ', prioridad ' + q.race.pri + '.' + (q.race.km ? ' ' + esc(q.race.km) + ' km.' : '') + (q.race.up ? ' ' + esc(q.race.up) + ' m de desnivel.' : '') : 'Paseo corto o movilidad suave si te apetece.'}</p>`}
   ${rides.length ? `<h3 style="margin-top:18px">Lo que hiciste</h3><table>${rides.map(r => rowRide(r)).join('')}</table>` : ''}
-  </div><div${dt === today ? ' class="first"' : ''}>${dt === today ? `<h2>¿Cómo estás hoy?</h2>${seg('sleep', 'Sueño', 'fatal', 'muy bien')}${seg('legs', 'Piernas', 'pesadas', 'frescas')}${seg('mood', 'Ánimo', 'bajo', 'alto')}
+  </div><div${dt === today ? ' class="first"' : ''}>${dt === today ? `<h2>¿Cómo estás hoy?</h2>${wellCard(ck)}${seg('sleep', 'Sueño', 'fatal', 'muy bien')}${seg('legs', 'Piernas', 'pesadas', 'frescas')}${seg('mood', 'Ánimo', 'bajo', 'alto')}
   ${p.back ? `<label for="pain">Dolor de espalda o glúteo: <output id="pv">${ck.pain || 0}</output> de 10</label><input type="range" id="pain" min="0" max="10" value="${ck.pain || 0}">
   <label class="ck"><input type="checkbox" id="flag"${ck.flag ? ' checked' : ''}><span>Me baja por la pierna, tengo hormigueo o he perdido fuerza</span></label><p class="mut" style="margin-top:10px">Si pierdes sensibilidad en la zona genital o el control de la orina, ve a urgencias.</p>` : ''}<p class="mut">El plan de hoy se ajusta al momento.</p>` : `<h2>${esc(ph[0])}</h2><p>${esc(ph[1])}</p>`}
   ${log ? `<h3>Tus notas</h3><label for="rpe">Esfuerzo percibido</label><select id="rpe">${opt(Object.fromEntries([['', 'Sin indicar'], ...Array.from({ length: 10 }, (_, i) => [i + 1, (i + 1) + (i === 0 ? ', muy suave' : i === 9 ? ', máximo' : '')])].map(([a, b]) => [' ' + a, b])), ' ' + (log.rpe || ''))}</select><label for="lnote" style="margin-top:10px">Nota</label><textarea id="lnote" rows="2" maxlength="600">${esc(log.note)}</textarea>` : ''}</div></div>
@@ -161,6 +210,7 @@ V.forma = s => {
   <p class="lg mut"><span><i style="background:var(--c1)"></i>Forma</span><span><i style="background:var(--c2)"></i>Fatiga</span><span>A la derecha de «hoy», lo que pasaría si cumples el plan</span></p><div class="ch" id="ch"><svg id="cv" role="img" aria-label="Evolución de forma y fatiga"></svg><div class="tip" id="tip" hidden></div></div>
   ${rs.length < 10 ? `<p class="mut">El punto de partida es una estimación con las ${p.prevHours} horas semanales que hacías. Con 4 a 6 semanas de salidas importadas será fiable.</p>` : ''}
   ${det('dtab', 'Ver los datos por semana', `<table><thead><tr><th>Semana</th><th class="n">Forma</th><th class="n">Fatiga</th><th class="n">Frescura</th></tr></thead><tbody>${s.ser.filter(x => E.dow(x.d) === 0).map(x => `<tr><td>${fd(x.d)}${x.d > today ? ' (previsto)' : ''}</td><td class="n">${Math.round(x.ctl)}</td><td class="n">${Math.round(x.atl)}</td><td class="n">${Math.round(x.tsb)}</td></tr>`).join('')}</tbody></table>`)}</section>
+  ${wellChart()}
   <section class="sec"><div class="g2"><div><h2>Añadir salidas</h2>${cloud && cloud.intervals ? '<p>Tus salidas de Intervals entran solas al abrir la app.</p>' + stravaLine() + '<p><button class="b p" data-a="pull">Buscar ahora</button></p>' + `<label for="hm">Traer mi historial</label><div class="row" style="flex-wrap:nowrap;margin:6px 0 8px"><select id="hm">${opt({ 3: 'Últimos 3 meses', 6: 'Últimos 6 meses', 12: 'Último año', 24: 'Últimos 2 años', 0: 'Todo' }, ui.hm == null ? 12 : ui.hm)}</select>${hist && hist.on ? '<button class="b" data-a="hstop">Parar</button>' : '<button class="b" data-a="hist">Traer</button>'}</div><p class="mut" id="hs" role="status">${esc(hist ? hist.text : 'El último año puede tardar unos minutos.')}</p>` : ''}<p>Sube los .FIT del BiNavi, el 1030 o MyWhoosh. Puedes elegir varios a la vez. También vale .FIT.GZ.</p><div class="row"><label class="b p" for="ff" style="display:inline-flex;align-items:center;cursor:pointer">Elegir archivos</label><input type="file" id="ff" multiple accept=".fit,.gpx,.tcx,.gz,.csv" style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0"><label class="b" for="fd" style="display:inline-flex;align-items:center;cursor:pointer">Elegir carpeta</label><input type="file" id="fd" webkitdirectory multiple style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0">${imp && imp.on ? '<button class="b s" data-a="istop">Parar</button>' : ''}</div><p id="fs" role="status" style="margin-top:10px">${imp ? esc(imp.text) : '<span class="mut">.FIT, .GPX o .TCX, también comprimidos en .gz.</span>'}</p>${det('stv', 'Traer todo tu historial de Strava', '<p>1. En strava.com: Ajustes, Mi cuenta, «Descarga o elimina tu cuenta», y pide el archivo. Llega un enlace por correo.</p><p>2. En el ordenador, descomprime el .zip.</p><p>3. Aquí, pulsa <b>Elegir carpeta</b> y elige la carpeta descomprimida entera. La app usa <code>activities.csv</code> para quedarse solo con las salidas en bici y ponerles su nombre.</p><p class="mut">Miles de actividades pueden tardar un buen rato: deja la app abierta. Se puede parar y repetir; nunca duplica salidas. Las que ya estaban por Intervals se respetan.</p>')}</div>
   <div><h2>Tu objetivo, en números</h2>${fe ? `<p style="margin-bottom:4px"><span class="big" style="font-size:44px">${fe.ftp} W</span> de FTP estimado, ${dec(fe.ftp / p.weight, 2)} W/kg</p><p>Entre ${fe.low} y ${fe.top} W, confianza <b>${fe.conf}</b>. Sale de tus mejores 20 minutos${fe.old ? ' de los últimos 3 meses' : ''}: ${fe.b1200} W${fe.h ? ` a ${fe.h} ppm` : ''}, el ${fd(fe.date)}. ${fe.conf === 'alta' ? 'Por el pulso, fue un esfuerzo casi a tope.' : fe.h ? 'Por el pulso, no ibas a tope: el margen es mayor.' : 'Sin pulso no se sabe si ibas a tope.'}</p>${fe.ftp < p.ftp - 2 && fe.conf !== 'alta' ? `<p>El plan usa ${p.ftp} W. La estimación sale más baja, probablemente porque no ha habido un esfuerzo a tope, así que no lo cambies todavía: espera al test.</p>` : Math.abs(fe.ftp - p.ftp) > 2 ? `<p>Ahora el plan usa ${p.ftp} W.${fe.conf === 'baja' ? ' Con esta confianza, mejor espera al test.' : ''}</p><p><button class="b" data-a="ftp" data-v="${fe.ftp}" data-k="${fe.conf}">Usar ${fe.ftp} W</button></p>` : '<p>Coincide con el que usa el plan.</p>'}` : '<p>Para estimar tu FTP hace falta una salida reciente con potenciómetro y 20 minutos seguidos exigentes.</p>'}<table><thead><tr><th>Mejor de 6 semanas</th><th class="n">Vatios</th><th class="n">W/kg</th></tr></thead><tbody><tr><td>5 minutos</td><td class="n">${b5 || '–'}</td><td class="n">${b5 ? dec(b5 / p.weight, 2) : '–'}</td></tr><tr><td>20 minutos</td><td class="n">${b20 || '–'}</td><td class="n">${b20 ? dec(b20 / p.weight, 2) : '–'}</td></tr></tbody></table>${top('b1200').b1200 ? `<p class="mut" style="margin-top:10px">Lo mejor de todo lo guardado: ${top('b300').b300} W en 5 minutos (${my(top('b300'))}) y ${top('b1200').b1200} W en 20 (${my(top('b1200'))}).</p>` : ''}</div></div></section>
   <section class="sec"><h2>Cuánto aguantas tras los arreones</h2>${sg.length ? `<p>Potencia media en los dos minutos y medio después de cada arreón. La segunda cifra compara la última mitad de arreones con la primera: cerca de 100 % es que no te hundes.</p><table><thead><tr><th>Salida</th><th class="n">Arreones</th><th class="n">Después</th><th class="n">Aguante</th></tr></thead><tbody>${sg.map(r => `<tr><td>${fd(r.date)}</td><td class="n">${r.sn}</td><td class="n">${r.sw} W</td><td class="n">${r.sk} %</td></tr>`).join('')}</tbody></table>` : '<p>Aparecerá cuando importes una salida con al menos 4 arreones. La sesión «Aguantar tras el arreón» es la mejor para compararte, porque siempre es igual.</p>'}</section>
@@ -283,7 +333,7 @@ V.perfil = s => {
   <section class="sec g2"><div><h2>Peso objetivo, si quieres</h2><p>Opcional y desactivado mientras esté vacío. No recortes comida los días duros.</p><div class="gf">${num('f-weightGoal', 'Objetivo', 'kg', p.weightGoal)}</div>${p.weightGoal && ok ? `<p style="margin-top:10px">Con ${dec(p.weightGoal)} kg y los mismos vatios: <b>${dec(p.ftp / p.weightGoal, 2)} W/kg</b>. Hoy: ${dec(p.ftp / p.weight, 2)}.</p>` : ''}</div>
   <div><h2>Ejercicios quitados</h2>${p.excl.length ? `<div class="row">${p.excl.map(x => { const g = E.GYM.find(y => y[0] === x); return g ? `<button class="b s" data-a="incl" data-v="${x}">Recuperar ${g[1].toLowerCase()}</button>` : ''; }).join('')}</div>` : '<p>Ninguno. Los ejercicios de cada día se eligen en Hoy, en la sección Gimnasio.</p>'}</div></section>
   ${ok ? dataSec(s) : ''}
-  <section class="sec">${det('con', 'Cómo conectar tus dispositivos', `${cloud && cloud.intervals ? '<p><b>Intervals.</b> Conectado. Tus salidas entran solas y la semana se envía desde Plan.</p>' : '<p><b>Con el programa Sincronizar, en el ordenador.</b> En Plan, pulsa «Semana para Intervals» y abre el programa: pone la semana en tu calendario de Intervals y baja tus salidas.</p>'}<p><b>Edge 1030.</b> En Intervals, Ajustes, Conexiones, Garmin: marca «Upload planned workouts». Los próximos 7 días del calendario llegan al 1030.</p><p><b>BiNavi Air.</b> Tus salidas ya entran en Intervals. Para mandar sesiones hace falta la herramienta gratuita «Intervals.icu Sync Tools», que no es oficial, o copiarlas a mano en la app de iGPSPORT.</p><p><b>MyWhoosh.</b> Descarga el .zip y usa el archivo .ZWO.</p><p><b>Salidas hechas.</b> Se suben desde la pestaña Forma.</p>`)}${cloud ? '<p><button class="b s" data-a="logout">Cerrar sesión</button></p>' : ''}${det('bak', 'Copia de seguridad', `<p>Guarda todos tus datos en un archivo o recupéralos. Sirve para pasar de una instalación de la app a otra.</p><div class="row"><button class="b" data-a="bak">Descargar copia</button><label class="b" for="rest" style="display:inline-flex;align-items:center;cursor:pointer">Recuperar copia</label><input type="file" id="rest" style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0"></div>`)}<p class="mut" style="margin-top:14px">Esta app orienta tu entrenamiento, no sustituye a tu médico ni a tu fisio. Con 35 años o más, una prueba de esfuerzo antes de competir es buena idea.</p></section></div>`;
+  <section class="sec">${det('con', 'Cómo conectar tus dispositivos', `${cloud && cloud.intervals ? '<p><b>Intervals.</b> Conectado. Tus salidas entran solas y la semana se envía desde Plan.</p>' : '<p><b>Con el programa Sincronizar, en el ordenador.</b> En Plan, pulsa «Semana para Intervals» y abre el programa: pone la semana en tu calendario de Intervals y baja tus salidas.</p>'}<p><b>Edge 1030.</b> En Intervals, Ajustes, Conexiones, Garmin: marca «Upload planned workouts». Los próximos 7 días del calendario llegan al 1030.</p><p><b>BiNavi Air.</b> Tus salidas ya entran en Intervals. Para mandar sesiones hace falta la herramienta gratuita «Intervals.icu Sync Tools», que no es oficial, o copiarlas a mano en la app de iGPSPORT.</p><p><b>MyWhoosh.</b> Descarga el .zip y usa el archivo .ZWO.</p><p><b>Pulsera Amazfit Helio Strap.</b> En Intervals, Ajustes, Conexiones, Amazfit (Zepp): marca los datos de bienestar. Cada mañana abre Zepp para que sincronice. La app leerá de Intervals tu sueño, el pulso en reposo y la VFC, los mostrará en Hoy y suavizará la sesión si no te has recuperado. También puede enviar el pulso al BiNavi, aunque para los arreones es mejor la banda de pecho.</p><p><b>Salidas hechas.</b> Se suben desde la pestaña Forma.</p>`)}${cloud ? '<p><button class="b s" data-a="logout">Cerrar sesión</button></p>' : ''}${det('bak', 'Copia de seguridad', `<p>Guarda todos tus datos en un archivo o recupéralos. Sirve para pasar de una instalación de la app a otra.</p><div class="row"><button class="b" data-a="bak">Descargar copia</button><label class="b" for="rest" style="display:inline-flex;align-items:center;cursor:pointer">Recuperar copia</label><input type="file" id="rest" style="position:absolute;width:1px;height:1px;min-height:0;padding:0;opacity:0"></div>`)}<p class="mut" style="margin-top:14px">Esta app orienta tu entrenamiento, no sustituye a tu médico ni a tu fisio. Con 35 años o más, una prueba de esfuerzo antes de competir es buena idea.</p></section></div>`;
 };
 
 /* ---------- análisis de una salida ---------- */
@@ -800,6 +850,7 @@ const draw = () => {
   if ($('cp') || $('chr') || $('elp') || document.querySelector('.cpf')) { ro2.observe($('cp') || $('chr') || $('elp') || document.querySelector('.cpf')); rideChart(); elChart(); climbCharts(); }
   if ($('map')) rideMap();
   if (cloud && (ui.tab === 'hoy' || ui.tab === 'plan')) wxLoad();
+  if (cloud && cloud.intervals && ready) wellLoad();
 };
 const go = (t, top = true) => { ui.tab = t; draw(); if (top) scrollTo(0, 0); };
 const setP = o => { const was = E.ready(prof()); put('profile', { ...prof(), ...o }); if (!was && E.ready(prof())) { toast('Plan creado. Míralo en Hoy.'); pull(true); } };
@@ -890,6 +941,7 @@ main.addEventListener('change', async e => {
   else if (i === 'rkd' && ed) { ed.kind = t.value; ed.dirty = true; t.closest('section').querySelector('#rsn + span').textContent = `Ajustar a ${ed.kind === 'btt' ? 'caminos y pistas' : 'carreteras'}. Si lo quitas, va en línea recta entre los puntos.`; renderRoute(); }
   else if (i === 'rsn' && ed) { ed.snap = t.checked; }
   else if (i === 'flag') put('ck-' + today, { ...(D['ck-' + today] || {}), flag: t.checked });
+  else if (i === 'nw') put('ck-' + today, { ...(D['ck-' + today] || {}), nw: t.checked });
   else if (i === 'rpe') put('log-' + ui.date, { ...D['log-' + ui.date], rpe: +t.value || null });
   else if (i === 'lnote') { clear(['lnote']); put('log-' + ui.date, { ...D['log-' + ui.date], note: t.value }); }
   else if (/^d[rm]\d$/.test(i)) { const d = prof().days.map(x => [...x]), n = +i[2]; d[n][i[1] === 'r' ? 0 : 1] = i[1] === 'r' ? t.value : +t.value; if (i[1] === 'r') { if (t.value === 'descanso') d[n][1] = 0; else if (!d[n][1]) d[n][1] = 60; } setP({ days: d }); }
@@ -1052,7 +1104,7 @@ main.addEventListener('focusout', () => setTimeout(() => { if (late && !main.con
 document.addEventListener('visibilitychange', () => { const t = E.local(); if (!document.hidden && t !== today) { if (ui.date === today) ui.date = t; today = t; draw(); } if (!document.hidden && cloud && ready) Promise.all(Object.values(chain)).then(refresh).then(() => pull(true)).catch(() => {}); });
 const hot = window.claude && window.claude.hot;
 if (hot && hot.snapshot) hot.snapshot(() => ({ ui }));
-if (E.V === 5 && !window.GymLib) main.innerHTML = '<div class="w sec"><h2>Falta un archivo por actualizar</h2><p>Falta gym.js o index.html es antiguo. Sube los dos a la carpeta public de GitHub, espera un par de minutos y recarga. Tus datos están a salvo.</p></div>';
-else if (E.V !== 5) main.innerHTML = '<div class="w sec"><h2>Falta un archivo por actualizar</h2><p>app.js y engine.js son de versiones distintas. Sube los dos a la carpeta public de GitHub, espera un par de minutos y recarga. Tus datos están a salvo.</p></div>';
+if (E.V === 6 && !window.GymLib) main.innerHTML = '<div class="w sec"><h2>Falta un archivo por actualizar</h2><p>Falta gym.js o index.html es antiguo. Sube los dos a la carpeta public de GitHub, espera un par de minutos y recarga. Tus datos están a salvo.</p></div>';
+else if (E.V !== 6) main.innerHTML = '<div class="w sec"><h2>Falta un archivo por actualizar</h2><p>app.js y engine.js son de versiones distintas. Sube los dos a la carpeta public de GitHub, espera un par de minutos y recarga. Tus datos están a salvo.</p></div>';
 else if (hot && hot.ready) hot.ready(boot); else boot(hot && hot.data);
 }
