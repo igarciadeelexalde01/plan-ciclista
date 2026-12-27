@@ -242,6 +242,14 @@ async function api(req, env, url) {
       const l = await (await intervals(env, `/athlete/0/activities?oldest=${a}&newest=${b}&fields=id,start_date_local,type,source,icu_ftp`)).json();
       return json({ salidas: l.filter(x => x.source !== 'STRAVA' && /ride/i.test(x.type || '')).map(x => ({ id: String(x.id), fecha: String(x.start_date_local || '').slice(0, 10), ftp: +x.icu_ftp || null })), strava: l.filter(x => x.source === 'STRAVA').length });
     }
+    /* bienestar: sueño, pulso en reposo y VFC de la pulsera (Amazfit u otra) que llega a Intervals */
+    if (ruta === '/api/intervals/bienestar' && m === 'GET') {
+      const a = url.searchParams.get('desde') || '', b = url.searchParams.get('hasta') || '';
+      if (!FECHA.test(a) || !FECHA.test(b)) return json({ error: 'Fechas no válidas.' }, 400);
+      const l = await (await intervals(env, `/athlete/0/wellness?oldest=${a}&newest=${b}`)).json();
+      const n = (v, k = 1) => typeof v === 'number' && isFinite(v) && v > 0 ? Math.round(v * k) / k : null;
+      return json({ dias: (Array.isArray(l) ? l : []).map(x => ({ d: String(x.id || '').slice(0, 10), r: n(x.restingHR), h: n(x.hrv), s: x.sleepSecs > 0 ? Math.round(x.sleepSecs / 360) / 10 : null, q: n(x.sleepScore), st: n(x.steps) })).filter(x => FECHA.test(x.d) && (x.r || x.h || x.s)) });
+    }
     const f = /^\/api\/intervals\/archivo\/(\w+)$/.exec(ruta);
     if (f && m === 'GET') { const r = await intervals(env, `/activity/${f[1]}/${url.searchParams.has('fit') ? 'fit-file' : 'file'}`); /* ?fit: versión .FIT creada por Intervals */ return new Response(r.body, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } }); }
     if (ruta === '/api/intervals/semana' && m === 'POST') {
