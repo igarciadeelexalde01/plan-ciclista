@@ -35,3 +35,33 @@ test('en rodillo se acorta lo suave y largo, y lo duro no cambia', () => {
   assert.ok(E.day(s, d).ses.min < E.day({ p }, d).ses.min * .85); assert.equal(E.day(s, t).ses.min, E.day({ p }, t).ses.min); assert.equal(E.day(s, g).gym, 'completo');
   assert.match(E.weekJson([E.day(s, t)]).events[0].name, /^Rodillo: /);
 });
+test('análisis de una salida: frente al plan y señales', () => {
+  const r = { date: '2026-12-22', sec: 5400, np: 250, avg: 200, ftp: 300, tss: 90, power: true, zp: [600, 1200, 1500, 300, 1500, 200, 100], dec: 12, sk: 85, sn: 6, b1200: 330, cad: 75 };
+  const q = E.day({ p }, '2026-12-29'), t = E.review(r, q, [], p).map(x => x.join(' ')).join('\n');
+  assert.match(t, /Plan: /); assert.match(t, /Deriva cardiaca del 12/); assert.match(t, /hundes/); assert.match(t, /FTP de unos 314/); assert.match(t, /Cadencia media 75/);
+});
+test('detecta subidas de más de 1 km al 5 %', () => {
+  const D = [], A = [], N = []; let d = 0, h = 600;
+  const seg = (km, g, v) => { for (let x = 0; x < km * 1000; x += v) { d += v; h += v * g; D.push(d); A.push(h + Math.sin(d / 37) * .3); N.push(41 + d / 111000); } };
+  seg(5, 0, 9); seg(3, .07, 4); seg(3, -.07, 12); seg(.8, .08, 4); seg(2, 0, 9); seg(1.5, .03, 6); seg(2, .06, 4); seg(3, 0, 9);
+  const g = E.geo(D, A, N, N.map(() => -4), D.map(() => 250), D.map(() => 150), false);
+  assert.equal(g.climbs.length, 2); assert.ok(Math.abs(g.climbs[0].g - 7) < .5 && Math.abs(g.climbs[0].len - 3000) < 300); assert.ok(g.trk.rt.t.length <= 701 && g.trk.cp.length === 2);
+  assert.ok(E.same(g.climbs[0], g.climbs[0]) && !E.same(g.climbs[0], g.climbs[1]));
+});
+test('lee GPX y TCX con potencia, pulso y altitud', () => {
+  const t0 = Date.UTC(2019, 4, 10, 8), pt = (i, f) => f(new Date(t0 + i * 1000).toISOString(), 40.7 + i * 0.0001, -4, 600 + i * .05);
+  const gpx = `<gpx><trk><type>cycling</type><trkseg>${Array.from({ length: 1300 }, (_, i) => pt(i, (t, la, lo, al) => `<trkpt lat="${la}" lon="${lo}"><ele>${al}</ele><time>${t}</time><extensions><gpxtpx:TrackPointExtension><gpxtpx:hr>140</gpxtpx:hr><gpxtpx:cad>88</gpxtpx:cad></gpxtpx:TrackPointExtension><power>250</power></extensions></trkpt>`)).join('')}</trkseg></trk></gpx>`;
+  const g = E.parseGPX(gpx), r = E.analyse(g, p); assert.equal(E.isBike(g), true); assert.equal(r.date, '2019-05-10'); assert.ok(Math.abs(r.km - 14.4) < .3); assert.equal(r.avg, 250); assert.equal(r.hr, 140); assert.equal(r.cad, 88); assert.ok(r.up > 50);
+  const tcx = `<TrainingCenterDatabase><Activities><Activity Sport="Running"><Lap><Track>${Array.from({ length: 50 }, (_, i) => pt(i, (t, la, lo, al) => `<Trackpoint><Time>${t}</Time><Position><LatitudeDegrees>${la}</LatitudeDegrees><LongitudeDegrees>${lo}</LongitudeDegrees></Position><AltitudeMeters>${al}</AltitudeMeters><DistanceMeters>${i * 3}</DistanceMeters><HeartRateBpm><Value>150</Value></HeartRateBpm></Trackpoint>`)).join('')}</Track></Lap></Activity></Activities></TrainingCenterDatabase>`;
+  const c = E.parseTCX(tcx); assert.equal(E.isBike(c), false); assert.equal(E.analyse(c, p).hr, 150);
+});
+test('la pulsera suaviza la sesión dura solo hoy y se puede desactivar', () => {
+  let hard = null; for (let i = 0; i < 14 && !hard; i++) { const d = E.add(p.planStart, i); if (E.day({ p }, d).ses.hard) hard = d; }
+  assert.ok(hard);
+  const base = E.day({ p }, hard).ses, well2 = { lvl: 2, why: ['VFC baja'] }, well1 = { lvl: 1, why: ['VFC algo baja'] };
+  assert.equal(E.day({ p, today: hard, well: well2 }, hard).ses.kind, 'suave');
+  assert.equal(E.day({ p, today: E.add(hard, -1), well: well2 }, hard).ses.kind, base.kind);
+  assert.equal(E.day({ p, today: hard, well: well2, checks: { [hard]: { nw: true } } }, hard).ses.kind, base.kind);
+  const d1 = E.day({ p, today: hard, well: well1 }, hard); assert.ok(d1.msg.some(m => /pulsera/.test(m)));
+  assert.equal(E.day({ p, today: hard, well: { lvl: 0, why: [] } }, hard).msg.length, E.day({ p }, hard).msg.length);
+});
