@@ -1,7 +1,7 @@
 /* Servidor de Plan ciclista en Cloudflare Workers.
    - Los archivos de public/ los sirve Cloudflare; aquí solo llega /api/*.
    - Tus datos viven en un Durable Object con SQLite (plan gratuito).
-   Secretos necesarios: APP_PASSWORD (12 caracteres o más). Opcionales: INTERVALS_API_KEY, y STRAVA_CLIENT_ID y STRAVA_CLIENT_SECRET para traer rutas de Strava. */
+   Secretos necesarios: APP_PASSWORD (12 caracteres o más). Opcionales: INTERVALS_API_KEY; STRAVA_CLIENT_ID y STRAVA_CLIENT_SECRET (rutas y salidas de Strava); WITHINGS_CLIENT_ID y WITHINGS_CLIENT_SECRET (peso). */
 import { DurableObject } from 'cloudflare:workers';
 
 const DIAS_SESION = 90, MAX_DOC = 200_000;
@@ -83,13 +83,25 @@ async function api(req, env, url) {
     await db.poner('sec-strava', JSON.stringify({ ...r.tok, act: /activity:read/.test(url.searchParams.get('scope') || '') }));
     return pag('Strava conectado. Volviendo a la app…', true);
   }
+  /* vuelta de Withings tras dar permiso (como la de Strava: sin cookie, con «state» de un solo uso) */
+  if (ruta === '/api/withings/vuelta' && m === 'GET') {
+    const pag = (t, ok) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="${ok ? 1 : 30};url=/#perfil"><title>Withings</title><body style="font:18px system-ui;padding:24px"><p>${t}</p><p><a href="/#perfil">Volver a la app</a></p>`, { status: ok ? 200 : 400, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; base-uri 'none'" } });
+    const st = JSON.parse(await db.uno('sec-oauthw') || 'null'), q = url.searchParams.get('state') || '', code = url.searchParams.get('code') || '';
+    await db.borrar('sec-oauthw');
+    if (!st || st.t < Date.now() || !igual(q, st.s)) return pag('El enlace ha caducado. Vuelve a la app y pulsa otra vez «Conectar Withings».');
+    if (!code) return pag('No se ha dado permiso a la app. Puedes volver a intentarlo cuando quieras.');
+    const r = await withingsToken(env, { grant_type: 'authorization_code', code, redirect_uri: url.origin + '/api/withings/vuelta' });
+    if (!r.ok) return pag('Withings no ha aceptado la conexión: ' + r.error);
+    await db.poner('sec-withings', JSON.stringify(r.tok));
+    return pag('Withings conectado. Volviendo a la app…', true);
+  }
   if (!await sesion(req, env)) return json({ error: 'Hace falta entrar.', login: true }, 401);
   if (ruta === '/api/logout' && m === 'POST') return json({ ok: true }, 200, { 'set-cookie': `sesion=; Path=/; HttpOnly;${seg} SameSite=Strict; Max-Age=0` });
 
   if (ruta === '/api/docs' && m === 'GET') {
     /* los datos ya son JSON válido: se unen sin volver a interpretarlos, para gastar poca CPU */
     const desde = (url.searchParams.get('desde') || '').slice(0, 80), pg = await db.pagina(desde, 400); // por páginas: con miles de salidas no cabe en una
-    return new Response(`{"docs":{${pg.t}},"next":${JSON.stringify(pg.next)},"intervals":${!!env.INTERVALS_API_KEY},"strava":${!!(env.STRAVA_CLIENT_ID && env.STRAVA_CLIENT_SECRET)}}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+    return new Response(`{"docs":{${pg.t}},"next":${JSON.stringify(pg.next)},"intervals":${!!env.INTERVALS_API_KEY},"strava":${!!(env.STRAVA_CLIENT_ID && env.STRAVA_CLIENT_SECRET)},"withings":${!!(env.WITHINGS_CLIENT_ID && env.WITHINGS_CLIENT_SECRET)}}`, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
   }
   if (ruta === '/api/docs/borrar' && m === 'POST') { // borrar en bloque, hasta 500 por petición
     const b = await req.json().catch(() => null), ids = b && Array.isArray(b.ids) ? b.ids : [];
@@ -234,6 +246,30 @@ async function api(req, env, url) {
     }
     return json({ error: 'No encontrado.' }, 404);
   }
+  /* Withings: solo el peso. Conectar, estado, desconectar y últimas pesadas */
+  if (ruta.startsWith('/api/withings/')) {
+    if (!env.WITHINGS_CLIENT_ID || !env.WITHINGS_CLIENT_SECRET) return json({ error: 'Falta configurar WITHINGS_CLIENT_ID y WITHINGS_CLIENT_SECRET en Cloudflare.' }, 503);
+    if (ruta === '/api/withings/conectar' && m === 'POST') {
+      const st = [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, '0')).join('');
+      await db.poner('sec-oauthw', JSON.stringify({ s: st, t: Date.now() + 6e5 }));
+      return json({ url: `${env.WITHINGS_ACC}/oauth2_user/authorize2?response_type=code&client_id=${encodeURIComponent(env.WITHINGS_CLIENT_ID)}&scope=user.metrics&redirect_uri=${encodeURIComponent(url.origin + '/api/withings/vuelta')}&state=${st}` });
+    }
+    if (ruta === '/api/withings/estado' && m === 'GET') return json({ conectado: !!await db.uno('sec-withings') });
+    if (ruta === '/api/withings/desconectar' && m === 'POST') { await db.borrar('sec-withings'); return json({ ok: true }); }
+    if (ruta === '/api/withings/peso' && m === 'GET') {
+      let t = JSON.parse(await db.uno('sec-withings') || 'null');
+      if (!t) return json({ error: 'Withings no está conectado.', withings: 'conectar' }, 409);
+      if (t.exp - 300 < Date.now() / 1000) { const r = await withingsToken(env, { grant_type: 'refresh_token', refresh_token: t.rt }); if (!r.ok) { if (r.mal) await db.borrar('sec-withings'); return json({ error: r.mal ? 'La conexión con Withings ha caducado. Vuelve a conectarla.' : 'Withings no responde: ' + r.error, withings: r.mal ? 'conectar' : '' }, r.mal ? 409 : 502); } t = r.tok; await db.poner('sec-withings', JSON.stringify(t)); }
+      let r; try { r = await fetch(`${env.WITHINGS_URL}/measure`, { method: 'POST', headers: { authorization: 'Bearer ' + t.at, 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ action: 'getmeas', meastype: '1', category: '1', startdate: String(Math.floor(Date.now() / 1000) - 120 * 86400) }) }); } catch { return json({ error: 'No se ha podido hablar con Withings.' }, 502); }
+      const o = await r.json().catch(() => null);
+      if (!o || o.status !== 0) return json({ error: 'Withings ha dado un error (' + (o ? o.status : r.status) + ').', withings: o && o.status === 401 ? 'conectar' : '' }, o && o.status === 401 ? 409 : 502);
+      const l = [];
+      for (const g of (o.body && o.body.measuregrps) || []) for (const x of g.measures || []) if (x.type === 1 && typeof x.value === 'number') { const kg = x.value * Math.pow(10, x.unit || 0); if (kg > 30 && kg < 250) l.push({ t: g.date, kg: Math.round(kg * 10) / 10 }); }
+      l.sort((a, b) => a.t - b.t);
+      return json({ pesos: l.slice(-200) });
+    }
+    return json({ error: 'No encontrado.' }, 404);
+  }
   if (ruta.startsWith('/api/intervals/')) {
     if (!env.INTERVALS_API_KEY) return json({ error: 'Falta configurar INTERVALS_API_KEY.' }, 503);
     if (ruta === '/api/intervals/salidas' && m === 'GET') {
@@ -287,10 +323,17 @@ const stravaRouteId = async (env, u) => {
   try { let cur = u; for (let i = 0; i < 4; i++) { const r = await fetch(cur, { redirect: 'manual', headers: { 'user-agent': 'Mozilla/5.0 (plan-ciclista)' } }); const loc = r.headers.get('location'); const f = pick(loc) || pick(cur); if (f) return f; if (loc) { cur = new URL(loc, cur).href; if (!/^https:\/\/([\w-]+\.)*(strava\.app\.link|strava\.com)\//.test(cur)) return null; continue; } return pick(await r.text()); } } catch { return null; }
   return null;
 };
+/* Withings: pedir o renovar el token (el de renovar cambia en cada uso, hay que guardar el nuevo) */
+const withingsToken = async (env, extra) => {
+  let r; try { r = await fetch(`${env.WITHINGS_URL}/v2/oauth2`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ action: 'requesttoken', client_id: env.WITHINGS_CLIENT_ID, client_secret: env.WITHINGS_CLIENT_SECRET, ...extra }) }); } catch { return { ok: false, error: 'sin conexión' }; }
+  const o = await r.json().catch(() => null), b = o && o.body;
+  if (!o || o.status !== 0 || !b || !b.access_token) { const c = o ? o.status : r.status; return { ok: false, error: c === 401 || c === 503 ? 'revisa WITHINGS_CLIENT_ID, WITHINGS_CLIENT_SECRET y la dirección de vuelta (código ' + c + ')' : 'código ' + c, mal: [100, 101, 102, 200, 401].includes(c) }; }
+  return { ok: true, tok: { at: b.access_token, rt: b.refresh_token, exp: Math.floor(Date.now() / 1000) + (+b.expires_in || 10800) } };
+};
 const limpiaClave = v => limpio(v).replace(/[^\x21-\x7e]/g, '').replace(/["'`]/g, '').replace(/^(INTERVALS_)?API_KEY[:=]/i, '');
 export default {
   async fetch(req, env0) {
-    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', SEARCH_URL: env0.SEARCH_URL || 'https://nominatim.openstreetmap.org', WX_URL: env0.WX_URL || 'https://api.open-meteo.com', APP_PASSWORD: limpio(env0.APP_PASSWORD), STRAVA_CLIENT_ID: limpiaClave(env0.STRAVA_CLIENT_ID), STRAVA_CLIENT_SECRET: limpiaClave(env0.STRAVA_CLIENT_SECRET), STRAVA_URL: env0.STRAVA_URL || 'https://www.strava.com', INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
+    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', SEARCH_URL: env0.SEARCH_URL || 'https://nominatim.openstreetmap.org', WX_URL: env0.WX_URL || 'https://api.open-meteo.com', APP_PASSWORD: limpio(env0.APP_PASSWORD), STRAVA_CLIENT_ID: limpiaClave(env0.STRAVA_CLIENT_ID), STRAVA_CLIENT_SECRET: limpiaClave(env0.STRAVA_CLIENT_SECRET), STRAVA_URL: env0.STRAVA_URL || 'https://www.strava.com', WITHINGS_CLIENT_ID: limpiaClave(env0.WITHINGS_CLIENT_ID), WITHINGS_CLIENT_SECRET: limpiaClave(env0.WITHINGS_CLIENT_SECRET), WITHINGS_URL: env0.WITHINGS_URL || 'https://wbsapi.withings.net', WITHINGS_ACC: env0.WITHINGS_ACC || 'https://account.withings.com', INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try { return await api(req, env, url); } catch (e) { return json({ error: e.intervals ? e.message : 'Error del servidor: ' + String(e && e.message || e).slice(0, 160) }, e.intervals ? 502 : 500); }
