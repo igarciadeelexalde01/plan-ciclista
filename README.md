@@ -60,6 +60,20 @@ Si la instalación antigua estaba en cuentas de otra persona:
 - Usa una `APP_PASSWORD` distinta.
 - Pide que borren el Worker antiguo. Al borrarlo se van también los datos que guardaba.
 
+## Opcional: traer rutas de Strava con un enlace
+
+1. En <https://www.strava.com/settings/api> crea una aplicación. En «Authorization Callback Domain» pon la dirección de tu app sin `https://`, por ejemplo `plan-ciclista.tu-usuario.workers.dev`.
+2. En Cloudflare, en tu worker, Settings, Variables and Secrets, añade dos secretos: `STRAVA_CLIENT_ID` (Client ID) y `STRAVA_CLIENT_SECRET` (Client Secret).
+3. En la app, en Rutas, pulsa «Conectar Strava» y acepta. La conexión se guarda en tu servidor y nunca sale de él.
+
+Sin esto, las rutas se pueden traer igualmente con «Importar GPX, TCX o FIT».
+
+## Opcional: peso automático desde la báscula Withings
+
+1. En <https://developer.withings.com> abre el panel de desarrollador y crea una aplicación «Public API integration». En «Callback URL» pon `https://TU-APP/api/withings/vuelta` (la dirección de tu app).
+2. En Cloudflare, en tu worker, añade los secretos `WITHINGS_CLIENT_ID` y `WITHINGS_CLIENT_SECRET`.
+3. En la app, en Perfil, pulsa «Conectar Withings». Desde entonces, cada pesada nueva actualiza el peso del perfil.
+
 ## Si algo falla
 
 - **El repositorio no sale en Cloudflare:** en github.com/settings/installations, Cloudflare Workers and Pages > Configure, y añade el repositorio.
@@ -77,6 +91,19 @@ Si la instalación antigua estaba en cuentas de otra persona:
 - Tras 8 intentos fallidos desde una misma IP hay que esperar 15 minutos.
 - La app solo cambia en Intervals las sesiones que ella misma ha creado.
 
+## Servicios externos que usa la app
+
+- **Mapa:** teselas de OpenStreetMap.
+- **Rutas ajustadas a carreteras y caminos:** servidor público de BRouter (brouter.de), con datos de OpenStreetMap.
+- **Buscador de lugares:** Nominatim, de OpenStreetMap.
+- **Altitud de las rutas dibujadas:** Open-Meteo (modelo Copernicus de 90 m).
+- **Previsión del tiempo:** Open-Meteo, para la localidad que elijas en Hoy (Badajoz si no eliges otra). Se guarda una hora en la caché de Cloudflare.
+- **Rutas de Strava:** API oficial de Strava, solo si la conectas. Se usa para leer la ruta cuyo enlace pegas.
+- **Peso:** API de Withings, solo si la conectas. Solo se lee el peso.
+- **Vídeos del gimnasio:** búsquedas en YouTube, o el enlace que pegues en cada ejercicio. Se abren en otra pestaña.
+
+Son gratuitos para uso personal. El servidor de la app hace de intermediario, así que no ven tu contraseña ni tus datos, solo los puntos de la ruta que dibujas y la localidad del tiempo.
+
 ## Desarrollo
 
 ```
@@ -88,3 +115,4 @@ npm test
 - `public/engine.js`: plan, sesiones, carga y archivos FIT/ZWO
 - `public/app.js`: pantallas
 - `src/worker.js`: contraseña, datos y conexión con Intervals
+- `public/vendor/leaflet`: librería del mapa (Leaflet 1.9.4, licencia BSD). El mapa usa OpenStreetMap.
