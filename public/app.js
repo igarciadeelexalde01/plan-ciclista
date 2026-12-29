@@ -45,14 +45,14 @@ const call = async (ruta, method = 'GET', body, raw) => {
   let r; try { r = await fetch('api/' + ruta, { method, credentials: 'same-origin', headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined }); } catch (e) { throw Error('no hay conexión.'); }
   if (r.ok && raw) return r.arrayBuffer();
   const o = await r.json().catch(() => ({}));
-  if (!r.ok) { if (o.login) login(); throw Object.assign(Error(o.error || 'error del servidor.'), { login: o.login, strava: o.strava }); }
+  if (!r.ok) { if (o.login) login(); throw Object.assign(Error(o.error || 'error del servidor.'), { login: o.login, strava: o.strava, withings: o.withings }); }
   return o;
 };
 const login = msg => {
   ready = false; document.querySelector('nav').innerHTML = '<b>Plan ciclista</b>';
   main.innerHTML = `<div class="w"><form id="lf" class="sec" style="max-width:380px"><h1 style="font-size:44px;margin-bottom:16px">Plan ciclista</h1><label for="lp">Contraseña</label><input id="lp" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required><label class="ck" style="margin-top:12px"><input type="checkbox" id="lv"><span>Ver la contraseña</span></label><p id="le" role="alert" style="margin:10px 0">${esc(msg || '')}</p><button class="b p">Entrar</button></form></div>`;
 };
-const refresh = async () => { if (hold) return; const v = edits, o = await call('docs'); for (let nx = o.next; nx; ) { const q = await call('docs?desde=' + encodeURIComponent(nx)); Object.assign(o.docs, q.docs); nx = q.next; } /* por páginas */ if (hold || (ready && v !== edits)) return; cloud = { intervals: o.intervals, strava: o.strava }; const same = ready && JSON.stringify(o.docs) === JSON.stringify(D); D = o.docs; if (!ready) { ready = true; draw(); } else if (!same && !(document.activeElement && main.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) draw(); };
+const refresh = async () => { if (hold) return; const v = edits, o = await call('docs'); for (let nx = o.next; nx; ) { const q = await call('docs?desde=' + encodeURIComponent(nx)); Object.assign(o.docs, q.docs); nx = q.next; } /* por páginas */ if (hold || (ready && v !== edits)) return; cloud = { intervals: o.intervals, strava: o.strava, withings: o.withings }; const same = ready && JSON.stringify(o.docs) === JSON.stringify(D); D = o.docs; if (!ready) { ready = true; draw(); } else if (!same && !(document.activeElement && main.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) draw(); };
 /* trae las salidas que falten entre dos fechas */
 const bring = async (from, to, c) => {
   const seen = new Set([...pick('ride').filter(r => r.v === E.AV).map(r => r.iid), ...((D['meta-skip'] || {}).ids || [])]), l = await call(`intervals/salidas?desde=${from}&hasta=${to}`);
@@ -163,6 +163,26 @@ const wellChart = () => {
     return `<div><p style="margin:10px 0 2px"><b>${name}</b> <span class="mut">últimos 30 días · media ${dec(m, k === 's' ? 1 : 0)} ${unit} · último ${dec(last, k === 's' ? 1 : 0)} ${unit}${inv ? ' · más bajo es mejor' : ''}</span></p><svg viewBox="0 0 300 78" class="wch" role="img" aria-label="${name}: media ${dec(m, 1)} ${unit}, último ${dec(last, 1)} ${unit}"><line x1="8" x2="292" y1="${Y(m).toFixed(1)}" y2="${Y(m).toFixed(1)}" class="wm"/><path d="${dp}" class="wp"/>${v.map((x, i) => x == null ? '' : `<circle cx="${X(i).toFixed(1)}" cy="${Y(x).toFixed(1)}" r="2.2"><title>${fd(days[i])}: ${dec(x, 1)} ${unit}</title></circle>`).join('')}</svg></div>`;
   };
   return `<section class="sec"><h2>Recuperación</h2><p class="mut">Datos de tu pulsera a través de Intervals. La línea gris es tu media.</p>${line('h', 'VFC', 'ms')}${line('r', 'Pulso en reposo', 'ppm', true)}${line('s', 'Sueño', 'h')}</section>`;
+};
+/* ---------- Withings: el peso se actualiza solo cada vez que te pesas ---------- */
+let wi = null; // estado de la conexión: null sin preguntar, { conectado, ultimo }
+const wiLoad = async force => {
+  if (!cloud || !cloud.withings || wiLoad.busy || (!force && wiLoad.t && Date.now() - wiLoad.t < 18e5)) return;
+  wiLoad.busy = true; wiLoad.t = Date.now();
+  try {
+    const l = (await call('withings/peso')).pesos || [], u = l[l.length - 1], p = prof();
+    wi = { conectado: true, ultimo: u || null };
+    if (u && u.t > (p.wT || 0) && u.t !== wiLoad.done) { wiLoad.done = u.t; setP({ weight: u.kg, wT: u.t }); if (p.wT) toast(`Peso actualizado desde Withings: ${dec(u.kg, 1)} kg.`); else toast(`Withings conectado. Peso: ${dec(u.kg, 1)} kg.`); }
+    else if (ui.tab === 'perfil' && !$('f-weight')?.matches(':focus')) draw();
+  } catch (e) { wi = { conectado: false, err: e.withings ? '' : e.message }; if (ui.tab === 'perfil') draw(); }
+  wiLoad.busy = false;
+};
+const wiSec = () => {
+  if (!cloud) return '';
+  if (!cloud.withings) return det('wih', 'Conectar la báscula Withings', `<p>Para que el peso se actualice solo cada vez que te pesas, hay que activarlo una vez. Es gratis.</p><p>1. Entra en <b>developer.withings.com</b>, abre el panel de desarrollador y crea una aplicación de tipo «Public API integration». En «Callback URL» pon exactamente <code>${esc(location.origin)}/api/withings/vuelta</code>.</p><p>2. En Cloudflare, en tu worker, Configuración, Variables y secretos, añade dos secretos: <code>WITHINGS_CLIENT_ID</code> con el «Client ID» y <code>WITHINGS_CLIENT_SECRET</code> con el «Secret».</p><p>3. Recarga la app y pulsa «Conectar Withings» aquí mismo.</p>`);
+  if (!wi) { setTimeout(wiLoad); return '<p class="mut">Comprobando Withings…</p>'; }
+  if (!wi.conectado) return `<p><b>Báscula Withings</b></p><p>Conéctala y el peso se actualizará solo cada vez que te peses.</p><button class="b p" data-a="wicon">Conectar Withings</button>${wi.err ? `<p class="mut">${esc(wi.err)}</p>` : ''}`;
+  return `<p><b>Báscula Withings</b> <span class="tg ok">Conectada</span></p><p>${wi.ultimo ? `Última pesada: <b>${dec(wi.ultimo.kg, 1)} kg</b>, ${fd(new Date(wi.ultimo.t * 1000).toISOString().slice(0, 10)).toLowerCase()}. ` : 'Todavía no hay pesadas en los últimos 4 meses. '}El peso de tu perfil se actualiza solo cuando te pesas.</p><p><button class="b s" data-a="wiupd">Comprobar ahora</button> <button class="b s" data-a="wioff">Desconectar</button></p>`;
 };
 const V = {};
 V.hoy = s => {
@@ -326,10 +346,11 @@ V.carreras = s => {
 const num = (id, t, u, v, a = '') => `<div><label for="${id}">${t} <small>${u}</small></label><input id="${id}" type="number" inputmode="decimal" step="any" value="${esc(v)}" ${a}></div>`;
 V.perfil = s => {
   const p = s.p, ok = E.ready(p), go = p.planStart || E.add(E.monday(today), 7);
-  return `<div class="w"><section class="sec"><h1 style="font-size:clamp(34px,6vw,52px);margin-bottom:14px">${ok ? 'Tu perfil' : 'Empecemos por ti'}</h1>${ok ? '' : '<p>Rellena tu FTP, peso, pulsos y fecha de inicio. Con eso se crea el plan.</p>'}<div class="gf">${num('f-ftp', 'FTP', 'W', p.ftp, 'min="80" max="600"')}${num('f-weight', 'Peso', 'kg', p.weight, 'min="35" max="200"')}${num('f-height', 'Altura', 'cm', p.height)}${num('f-age', 'Edad', 'años', p.age)}${num('f-hrMax', 'Pulso máximo', 'ppm', p.hrMax, 'min="100" max="230"')}${num('f-hrRest', 'Pulso en reposo', 'ppm', p.hrRest, 'min="25" max="110"')}${num('f-prevHours', 'Horas semanales previas', 'h', p.prevHours)}<div><label for="f-rider">Tipo de ciclista</label><select id="f-rider">${opt({ todo: 'Todoterreno', sprinter: 'Esprínter', escalador: 'Escalador', rodador: 'Rodador' }, p.rider)}</select></div><div><label for="f-planStart">Inicio del plan <small>lunes</small></label><input id="f-planStart" type="date" value="${esc(go)}"></div><div><label for="f-gym">Gimnasio por semana</label><select id="f-gym">${opt({ 0: 'Ninguno', 1: '1 día', 2: '1 día y 1 de core' }, p.gym)}</select></div></div>
+  return `<div class="w"><section class="sec"><h1 style="font-size:clamp(34px,6vw,52px);margin-bottom:14px">${ok ? 'Tu perfil' : 'Empecemos por ti'}</h1>${ok ? '' : '<p>Rellena tu FTP, peso, pulsos y fecha de inicio. Con eso se crea el plan.</p>'}<div class="gf">${num('f-ftp', 'FTP', 'W', p.ftp, 'min="80" max="600"')}${num('f-weight', wi && wi.conectado ? 'Peso (Withings)' : 'Peso', 'kg', p.weight, 'min="35" max="200"')}${num('f-height', 'Altura', 'cm', p.height)}${num('f-age', 'Edad', 'años', p.age)}${num('f-hrMax', 'Pulso máximo', 'ppm', p.hrMax, 'min="100" max="230"')}${num('f-hrRest', 'Pulso en reposo', 'ppm', p.hrRest, 'min="25" max="110"')}${num('f-prevHours', 'Horas semanales previas', 'h', p.prevHours)}<div><label for="f-rider">Tipo de ciclista</label><select id="f-rider">${opt({ todo: 'Todoterreno', sprinter: 'Esprínter', escalador: 'Escalador', rodador: 'Rodador' }, p.rider)}</select></div><div><label for="f-planStart">Inicio del plan <small>lunes</small></label><input id="f-planStart" type="date" value="${esc(go)}"></div><div><label for="f-gym">Gimnasio por semana</label><select id="f-gym">${opt({ 0: 'Ninguno', 1: '1 día', 2: '1 día y 1 de core' }, p.gym)}</select></div></div>
   <label class="ck" style="margin-top:16px"><input type="checkbox" id="f-back"${p.back ? ' checked' : ''}><span>Tengo una lesión de espalda: preguntar por el dolor cada día</span></label>${ok ? '' : '<p style="margin-top:16px"><button class="b p" data-a="start">Crear mi plan</button></p>'}${ok && p.ftpOld ? '<p class="mut" style="margin-top:12px">El FTP es provisional hasta que hagas el test de la primera semana.</p>' : ''}</section>
   ${ok ? `<section class="sec g2"><div><h2>Zonas de potencia</h2><table><tbody>${E.ZP.map(z => `<tr><td><b>${z[0]}</b> ${z[1]}</td><td class="n">${z[3] ? (z[2] ? Math.round(z[2] * p.ftp) + '–' : 'hasta ') + Math.round(z[3] * p.ftp) : 'más de ' + Math.round(1.5 * p.ftp)} W</td></tr>`).join('')}</tbody></table></div><div><h2>Zonas de pulso</h2><table><tbody>${E.hrZones(p).map(z => `<tr><td><b>${z[0]}</b> ${z[1]}</td><td class="n">${z[2]}–${z[3]} ppm</td></tr>`).join('')}</tbody></table><p class="mut" style="margin-top:8px">Calculadas con tu pulso de reserva. Son orientativas.</p></div></section>` : ''}
   <section class="sec"><h2>Tu semana</h2><p>Qué toca cada día y cuánto tiempo tienes en una semana normal. Las semanas de descarga se recortan solas.</p><div class="g2" style="gap:12px 44px">${p.days.map((d, i) => `<div style="display:grid;grid-template-columns:88px minmax(0,1fr) 104px;gap:8px;align-items:center"><b>${DN[i]}</b><select id="dr${i}" aria-label="${DN[i]}, sesión">${opt(E.ROLES, d[0])}</select><select id="dm${i}" aria-label="${DN[i]}, duración">${opt(Object.fromEntries([...new Set([0, 30, 45, 60, 75, 90, 120, 150, 180, 210, 240, 300, d[1]])].sort((a, b) => a - b).map(m => [m, m ? hm(m) : '–'])), d[1])}</select></div>`).join('')}</div></section>
+  ${cloud && cloud.withings !== undefined ? `<section class="sec">${wiSec()}</section>` : ''}
   <section class="sec g2"><div><h2>Peso objetivo, si quieres</h2><p>Opcional y desactivado mientras esté vacío. No recortes comida los días duros.</p><div class="gf">${num('f-weightGoal', 'Objetivo', 'kg', p.weightGoal)}</div>${p.weightGoal && ok ? `<p style="margin-top:10px">Con ${dec(p.weightGoal)} kg y los mismos vatios: <b>${dec(p.ftp / p.weightGoal, 2)} W/kg</b>. Hoy: ${dec(p.ftp / p.weight, 2)}.</p>` : ''}</div>
   <div><h2>Ejercicios quitados</h2>${p.excl.length ? `<div class="row">${p.excl.map(x => { const g = E.GYM.find(y => y[0] === x); return g ? `<button class="b s" data-a="incl" data-v="${x}">Recuperar ${g[1].toLowerCase()}</button>` : ''; }).join('')}</div>` : '<p>Ninguno. Los ejercicios de cada día se eligen en Hoy, en la sección Gimnasio.</p>'}</div></section>
   ${ok ? dataSec(s) : ''}
@@ -851,6 +872,7 @@ const draw = () => {
   if ($('map')) rideMap();
   if (cloud && (ui.tab === 'hoy' || ui.tab === 'plan')) wxLoad();
   if (cloud && cloud.intervals && ready) wellLoad();
+  if (cloud && cloud.withings && ready) wiLoad();
 };
 const go = (t, top = true) => { ui.tab = t; draw(); if (top) scrollTo(0, 0); };
 const setP = o => { const was = E.ready(prof()); put('profile', { ...prof(), ...o }); if (!was && E.ready(prof())) { toast('Plan creado. Míralo en Hoy.'); pull(true); } };
@@ -914,6 +936,9 @@ const A = {
   rgo: v => { const x = ed.found && ed.found[+v]; if (x && emap) { emap.setView([x.la, x.lo], 13); $('rsr').innerHTML = ''; $('emap').scrollIntoView({ behavior: 'smooth', block: 'center' }); } },
   svcon: async () => { toast('Abriendo Strava…'); try { const o = await call('strava/conectar', 'POST'); location.href = o.url; } catch (e) { if (!e.login) toast('No se ha podido conectar con Strava: ' + e.message); } },
   svoff: async (v, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Desconectar? Pulsa otra vez'; return; } try { await call('strava/desconectar', 'POST'); } catch (e) { /* da igual */ } sv = null; toast('Strava desconectado.'); draw(); },
+  wicon: async () => { toast('Abriendo Withings…'); try { const o = await call('withings/conectar', 'POST'); location.href = o.url; } catch (e) { if (!e.login) toast('No se ha podido conectar con Withings: ' + e.message); } },
+  wiupd: () => { toast('Comprobando Withings…'); wiLoad(true); },
+  wioff: async (v, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Desconectar? Pulsa otra vez'; return; } try { await call('withings/desconectar', 'POST'); } catch (e) { /* da igual */ } wi = { conectado: false }; toast('Withings desconectado. El peso ya no se actualizará solo.'); draw(); },
   rnew: () => openEditor(null), ropen: v => openEditor(v),
   rback: () => A.tab('rutas'),
   rmode: () => setDraw(!ed.draw),
@@ -1077,6 +1102,7 @@ const note = t => { $('msg').innerHTML = t ? `<div class="note" style="margin-to
 const useLocal = () => { localOnly = true; try { D = JSON.parse(localStorage.getItem(LS) || '{}'); } catch (e) { D = {}; } ready = true; note('Los datos se guardan solo en este navegador.'); draw(); };
 const boot = async saved => {
   if (saved && saved.ui) ui = { ...ui, ...saved.ui };
+  if (location.hash === '#perfil') { ui.tab = 'perfil'; history.replaceState(null, '', location.pathname + location.search); }
   if (location.hash === '#rutas') { ui.tab = 'rutas'; history.replaceState(null, '', location.pathname + location.search); }
   if (!window.claude || !window.claude.use) {
     let r = null; try { r = await fetch('api/docs', { credentials: 'same-origin' }); } catch (e) { /* sin servidor */ }
