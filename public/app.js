@@ -184,6 +184,47 @@ const wiSec = () => {
   if (!wi.conectado) return `<p><b>Báscula Withings</b></p><p>Conéctala y el peso se actualizará solo cada vez que te peses.</p><button class="b p" data-a="wicon">Conectar Withings</button>${wi.err ? `<p class="mut">${esc(wi.err)}</p>` : ''}`;
   return `<p><b>Báscula Withings</b> <span class="tg ok">Conectada</span></p><p>${wi.ultimo ? `Última pesada: <b>${dec(wi.ultimo.kg, 1)} kg</b>, ${fd(new Date(wi.ultimo.t * 1000).toISOString().slice(0, 10)).toLowerCase()}. ` : 'Todavía no hay pesadas en los últimos 4 meses. '}El peso de tu perfil se actualiza solo cuando te pesas.</p><p><button class="b s" data-a="wiupd">Comprobar ahora</button> <button class="b s" data-a="wioff">Desconectar</button></p>`;
 };
+/* ---------- seguimiento en directo (Traccar Client en el móvil → servidor → enlace público) ---------- */
+let lv = null; // estado del servidor
+const lvLoad = async force => {
+  if (!cloud || lvLoad.busy || (!force && lvLoad.t && Date.now() - lvLoad.t < 3e4)) return;
+  lvLoad.busy = true; lvLoad.t = Date.now();
+  try { lv = await call('vivo/estado'); } catch (e) { lv = { err: e.message }; }
+  lvLoad.busy = false;
+  const f = document.activeElement; if ((ui.tab === 'hoy' || ui.tab === 'perfil') && !(f && main.contains(f) && /INPUT|TEXTAREA|SELECT/.test(f.tagName))) draw();
+};
+const lvShare = async () => {
+  const s = lv && lv.s; if (!s) return;
+  const txt = `${prof().name || 'Estoy'} en bici: sígueme en directo`;
+  if (navigator.share) { try { await navigator.share({ title: 'Seguimiento en directo', text: txt, url: s.link }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  try { await navigator.clipboard.writeText(s.link); toast('Enlace copiado. Pégalo en WhatsApp o en un correo.'); } catch (e) { prompt('Copia este enlace:', s.link); }
+};
+const lvSec = () => {
+  if (!cloud) return '';
+  if (!lv) { setTimeout(lvLoad); return ''; }
+  if (lv.err) return `<section class="sec"><h2>Seguimiento en directo</h2><p class="mut">${esc(lv.err)}</p></section>`;
+  const s = lv.s, open = s && s.st !== 'fin', routes = pick('route').sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const sel = `<label for="lvr">Ruta que vas a seguir <small>opcional: así ven lo que te queda</small></label><select id="lvr"><option value="">Sin ruta</option>${routes.map(r => `<option value="${esc(r.id.slice(6))}"${s && open && s.route === r.id.slice(6) ? ' selected' : ''}>${esc(r.name)} · ${dec(r.km || 0, 0)} km</option>`).join('')}</select>`;
+  const mails = (prof().liveMails || []).length;
+  if (!open) return `<section class="sec" id="vivo"><h2>Seguimiento en directo</h2><p>Comparte tu posición mientras ruedas. ${lv.correo && mails ? `Al empezar a moverte se avisa por correo a ${mails === 1 ? 'tu contacto' : 'tus ' + mails + ' contactos'}.` : 'Configúralo en Perfil.'}</p><div style="max-width:420px">${sel}</div><p style="margin-top:12px"><button class="b p" data-a="lvgo">Empezar seguimiento</button></p><p class="mut">Ten Traccar Client enviando en el móvil.</p></section>`;
+  const last = s.last ? Math.round((Date.now() - s.last) / 1000) : null, rn = s.route && D['route-' + s.route] ? D['route-' + s.route].name : '';
+  const state = s.st === 'esperando' ? (s.n ? 'Recibiendo tu posición. Cuando empieces a moverte se avisa a tus contactos.' : 'Esperando la primera posición de Traccar Client…') : `En directo${last != null ? ` · última posición hace ${last < 90 ? last + ' s' : Math.round(last / 60) + ' min'}` : ''}.${s.mail === 'ok' ? ' Correo enviado.' : s.mail && s.mail !== 'sin' ? ' El correo no se pudo enviar (' + esc(s.mail) + ').' : ''}`;
+  return `<section class="sec" id="vivo"><h2>Seguimiento en directo <span class="tg ok">${s.st === 'activo' ? 'En directo' : 'Preparado'}</span></h2><p>${state}</p>${rn ? `<p>Ruta: <b>${esc(rn)}</b></p>` : ''}<div style="max-width:420px">${sel}</div><div class="row" style="margin-top:12px"><button class="b p" data-a="lvshare">Enviar enlace</button><a class="b s" href="${esc(s.link)}" target="_blank" rel="noopener">Ver la página</a><button class="b s" data-a="lvend">Terminar seguimiento</button></div><p class="mut">Se cierra solo si pasas una hora parado. El enlace caduca 3 horas después.</p></section>`;
+};
+const lvSetup = () => {
+  if (!cloud) return '';
+  if (!lv) { setTimeout(lvLoad); return ''; }
+  if (lv.err) return '';
+  const p = prof();
+  return `<section class="sec"><h2>Seguimiento en directo</h2>
+  <p><b>1. En el móvil.</b> Instala <b>Traccar Client</b> (gratis, de Google Play). En sus ajustes pon:</p>
+  <table><tbody><tr><td>Dirección del servidor</td><td><code style="word-break:break-all">${esc(lv.url)}</code></td></tr><tr><td>Identificador del dispositivo</td><td><code>${esc(lv.key)}</code></td></tr><tr><td>Frecuencia</td><td>30 segundos</td></tr><tr><td>Precisión</td><td>Alta</td></tr></tbody></table>
+  <p class="mut">Puedes dejarlo enviando siempre: solo se publica algo mientras tienes un seguimiento empezado. En Android, quita a Traccar Client el ahorro de batería para que no se pare con la pantalla apagada.</p>
+  <p><button class="b s" data-a="lvcopy">Copiar la dirección</button> <button class="b s" data-a="lvkey">Cambiar el identificador</button></p>
+  <p style="margin-top:14px"><b>2. A quién avisar por correo</b> al empezar a moverte:</p><div style="max-width:520px"><label for="lvm">Correos <small>separados por comas</small></label><input id="lvm" type="text" inputmode="email" autocomplete="off" value="${esc((p.liveMails || []).join(', '))}" placeholder="marta@ejemplo.com, javi@ejemplo.com"></div>
+  ${lv.correo ? `<p class="mut">Correo activado. <button class="b s" data-a="lvtest" style="min-height:32px;padding:2px 10px">Enviar un correo de prueba</button></p>` : det('lvmh', 'Activar el envío de correos (una vez, gratis)', `<p>1. Crea una cuenta gratuita en <b>brevo.com</b> (300 correos al día). En Remitentes, añade y verifica tu correo, el que quieres que aparezca como remitente.</p><p>2. En Brevo, SMTP y API, crea una clave de API.</p><p>3. En Cloudflare, en tu worker, añade dos secretos: <code>BREVO_API_KEY</code> con la clave y <code>MAIL_FROM</code> con tu correo verificado.</p><p>4. Recarga la app. Mientras tanto puedes usar el botón «Enviar enlace».</p><p class="mut">Algunos correos pueden llegar a la carpeta de spam la primera vez: que lo marquen como «no es spam».</p>`)}
+  </section>`;
+};
 const V = {};
 V.hoy = s => {
   const p = s.p, dt = ui.date, q = E.day(s, dt), ses = q.ses, log = s.logs[dt], ck = s.checks[dt] || {}, rides = s.rides.filter(r => r.date === dt), ph = E.PHASE[q.ph.key];
@@ -206,6 +247,7 @@ V.hoy = s => {
   <label class="ck"><input type="checkbox" id="flag"${ck.flag ? ' checked' : ''}><span>Me baja por la pierna, tengo hormigueo o he perdido fuerza</span></label><p class="mut" style="margin-top:10px">Si pierdes sensibilidad en la zona genital o el control de la orina, ve a urgencias.</p>` : ''}<p class="mut">El plan de hoy se ajusta al momento.</p>` : `<h2>${esc(ph[0])}</h2><p>${esc(ph[1])}</p>`}
   ${log ? `<h3>Tus notas</h3><label for="rpe">Esfuerzo percibido</label><select id="rpe">${opt(Object.fromEntries([['', 'Sin indicar'], ...Array.from({ length: 10 }, (_, i) => [i + 1, (i + 1) + (i === 0 ? ', muy suave' : i === 9 ? ', máximo' : '')])].map(([a, b]) => [' ' + a, b])), ' ' + (log.rpe || ''))}</select><label for="lnote" style="margin-top:10px">Nota</label><textarea id="lnote" rows="2" maxlength="600">${esc(log.note)}</textarea>` : ''}</div></div>
   ${gymSec(s, q, dt)}
+  ${dt === today ? lvSec() : ''}
   ${has ? `<section class="sec" id="gps"><h2>Llevar al GPS o al rodillo</h2><div class="g2"><div${q.ind ? ' style="order:1"' : ''}><h3>Edge 1030 y BiNavi, por Intervals</h3><p>Copia el texto y pégalo en la descripción de un entrenamiento de bici nuevo en el calendario de Intervals, el ${fd(dt, 1).toLowerCase()}.</p><pre id="itext">${esc(E.text(ses))}</pre><button class="b p" data-a="copy">Copiar sesión</button></div><div><h3>Archivos para MyWhoosh y otros</h3><p>Un .zip con la sesión en .ZWO y en .FIT. El .FIT lleva los vatios ya calculados con tu FTP.</p><button class="b p" data-a="zip">Descargar .zip</button><p class="mut" style="margin-top:14px">Para el 1030 por cable, copia el .FIT en la carpeta Garmin/NewFiles. El BiNavi no admite cargar el archivo suelto.</p></div></div></section>` : ''}
   <section class="sec" id="cambiar"><h2>Cambiar este día</h2><div class="g2"><div><label for="mv">Intercambiar con otro día de la semana</label><div class="row" style="flex-wrap:nowrap;margin-top:6px"><select id="mv">${Array.from({ length: 7 }, (_, i) => E.add(mon, i)).filter(d => d !== dt).map(d => { const x = E.day(s, d, false); return `<option value="${d}">${fd(d)}: ${esc(x.ses.title)}</option>`; }).join('')}</select><button class="b" data-a="swap">Cambiar</button></div></div>
   <div><label for="kd">Poner otra sesión</label><div class="row" style="flex-wrap:nowrap;margin-top:6px"><select id="kd">${opt(Object.fromEntries(Object.entries(E.K).map(([k, v]) => [k, v.t])), ses.kind)}</select><select id="km" aria-label="Duración" style="max-width:110px">${opt(Object.fromEntries([30, 45, 60, 75, 90, 120, 150, 180, 210, 240].map(m => [m, hm(m)])), 90)}</select><button class="b" data-a="setk">Poner</button></div></div></div>${s.ov[dt] ? '<p style="margin-top:14px"><button class="b s" data-a="reset">Volver al plan original</button></p>' : ''}</section></div>`;
@@ -346,11 +388,12 @@ V.carreras = s => {
 const num = (id, t, u, v, a = '') => `<div><label for="${id}">${t} <small>${u}</small></label><input id="${id}" type="number" inputmode="decimal" step="any" value="${esc(v)}" ${a}></div>`;
 V.perfil = s => {
   const p = s.p, ok = E.ready(p), go = p.planStart || E.add(E.monday(today), 7);
-  return `<div class="w"><section class="sec"><h1 style="font-size:clamp(34px,6vw,52px);margin-bottom:14px">${ok ? 'Tu perfil' : 'Empecemos por ti'}</h1>${ok ? '' : '<p>Rellena tu FTP, peso, pulsos y fecha de inicio. Con eso se crea el plan.</p>'}<div class="gf">${num('f-ftp', 'FTP', 'W', p.ftp, 'min="80" max="600"')}${num('f-weight', wi && wi.conectado ? 'Peso (Withings)' : 'Peso', 'kg', p.weight, 'min="35" max="200"')}${num('f-height', 'Altura', 'cm', p.height)}${num('f-age', 'Edad', 'años', p.age)}${num('f-hrMax', 'Pulso máximo', 'ppm', p.hrMax, 'min="100" max="230"')}${num('f-hrRest', 'Pulso en reposo', 'ppm', p.hrRest, 'min="25" max="110"')}${num('f-prevHours', 'Horas semanales previas', 'h', p.prevHours)}<div><label for="f-rider">Tipo de ciclista</label><select id="f-rider">${opt({ todo: 'Todoterreno', sprinter: 'Esprínter', escalador: 'Escalador', rodador: 'Rodador' }, p.rider)}</select></div><div><label for="f-planStart">Inicio del plan <small>lunes</small></label><input id="f-planStart" type="date" value="${esc(go)}"></div><div><label for="f-gym">Gimnasio por semana</label><select id="f-gym">${opt({ 0: 'Ninguno', 1: '1 día', 2: '1 día y 1 de core' }, p.gym)}</select></div></div>
+  return `<div class="w"><section class="sec"><h1 style="font-size:clamp(34px,6vw,52px);margin-bottom:14px">${ok ? 'Tu perfil' : 'Empecemos por ti'}</h1>${ok ? '' : '<p>Rellena tu FTP, peso, pulsos y fecha de inicio. Con eso se crea el plan.</p>'}<div class="gf"><div><label for="f-name">Nombre</label><input id="f-name" type="text" maxlength="40" autocomplete="given-name" value="${esc(p.name || '')}"></div>${num('f-ftp', 'FTP', 'W', p.ftp, 'min="80" max="600"')}${num('f-weight', wi && wi.conectado ? 'Peso (Withings)' : 'Peso', 'kg', p.weight, 'min="35" max="200"')}${num('f-height', 'Altura', 'cm', p.height)}${num('f-age', 'Edad', 'años', p.age)}${num('f-hrMax', 'Pulso máximo', 'ppm', p.hrMax, 'min="100" max="230"')}${num('f-hrRest', 'Pulso en reposo', 'ppm', p.hrRest, 'min="25" max="110"')}${num('f-prevHours', 'Horas semanales previas', 'h', p.prevHours)}<div><label for="f-rider">Tipo de ciclista</label><select id="f-rider">${opt({ todo: 'Todoterreno', sprinter: 'Esprínter', escalador: 'Escalador', rodador: 'Rodador' }, p.rider)}</select></div><div><label for="f-planStart">Inicio del plan <small>lunes</small></label><input id="f-planStart" type="date" value="${esc(go)}"></div><div><label for="f-gym">Gimnasio por semana</label><select id="f-gym">${opt({ 0: 'Ninguno', 1: '1 día', 2: '1 día y 1 de core' }, p.gym)}</select></div></div>
   <label class="ck" style="margin-top:16px"><input type="checkbox" id="f-back"${p.back ? ' checked' : ''}><span>Tengo una lesión de espalda: preguntar por el dolor cada día</span></label>${ok ? '' : '<p style="margin-top:16px"><button class="b p" data-a="start">Crear mi plan</button></p>'}${ok && p.ftpOld ? '<p class="mut" style="margin-top:12px">El FTP es provisional hasta que hagas el test de la primera semana.</p>' : ''}</section>
   ${ok ? `<section class="sec g2"><div><h2>Zonas de potencia</h2><table><tbody>${E.ZP.map(z => `<tr><td><b>${z[0]}</b> ${z[1]}</td><td class="n">${z[3] ? (z[2] ? Math.round(z[2] * p.ftp) + '–' : 'hasta ') + Math.round(z[3] * p.ftp) : 'más de ' + Math.round(1.5 * p.ftp)} W</td></tr>`).join('')}</tbody></table></div><div><h2>Zonas de pulso</h2><table><tbody>${E.hrZones(p).map(z => `<tr><td><b>${z[0]}</b> ${z[1]}</td><td class="n">${z[2]}–${z[3]} ppm</td></tr>`).join('')}</tbody></table><p class="mut" style="margin-top:8px">Calculadas con tu pulso de reserva. Son orientativas.</p></div></section>` : ''}
   <section class="sec"><h2>Tu semana</h2><p>Qué toca cada día y cuánto tiempo tienes en una semana normal. Las semanas de descarga se recortan solas.</p><div class="g2" style="gap:12px 44px">${p.days.map((d, i) => `<div style="display:grid;grid-template-columns:88px minmax(0,1fr) 104px;gap:8px;align-items:center"><b>${DN[i]}</b><select id="dr${i}" aria-label="${DN[i]}, sesión">${opt(E.ROLES, d[0])}</select><select id="dm${i}" aria-label="${DN[i]}, duración">${opt(Object.fromEntries([...new Set([0, 30, 45, 60, 75, 90, 120, 150, 180, 210, 240, 300, d[1]])].sort((a, b) => a - b).map(m => [m, m ? hm(m) : '–'])), d[1])}</select></div>`).join('')}</div></section>
   ${cloud && cloud.withings !== undefined ? `<section class="sec">${wiSec()}</section>` : ''}
+  ${ok ? lvSetup() : ''}
   <section class="sec g2"><div><h2>Peso objetivo, si quieres</h2><p>Opcional y desactivado mientras esté vacío. No recortes comida los días duros.</p><div class="gf">${num('f-weightGoal', 'Objetivo', 'kg', p.weightGoal)}</div>${p.weightGoal && ok ? `<p style="margin-top:10px">Con ${dec(p.weightGoal)} kg y los mismos vatios: <b>${dec(p.ftp / p.weightGoal, 2)} W/kg</b>. Hoy: ${dec(p.ftp / p.weight, 2)}.</p>` : ''}</div>
   <div><h2>Ejercicios quitados</h2>${p.excl.length ? `<div class="row">${p.excl.map(x => { const g = E.GYM.find(y => y[0] === x); return g ? `<button class="b s" data-a="incl" data-v="${x}">Recuperar ${g[1].toLowerCase()}</button>` : ''; }).join('')}</div>` : '<p>Ninguno. Los ejercicios de cada día se eligen en Hoy, en la sección Gimnasio.</p>'}</div></section>
   ${ok ? dataSec(s) : ''}
@@ -873,6 +916,7 @@ const draw = () => {
   if (cloud && (ui.tab === 'hoy' || ui.tab === 'plan')) wxLoad();
   if (cloud && cloud.intervals && ready) wellLoad();
   if (cloud && cloud.withings && ready) wiLoad();
+  if (cloud && ready && (ui.tab === 'hoy' || ui.tab === 'perfil')) lvLoad();
 };
 const go = (t, top = true) => { ui.tab = t; draw(); if (top) scrollTo(0, 0); };
 const setP = o => { const was = E.ready(prof()); put('profile', { ...prof(), ...o }); if (!was && E.ready(prof())) { toast('Plan creado. Míralo en Hoy.'); pull(true); } };
@@ -939,6 +983,12 @@ const A = {
   wicon: async () => { toast('Abriendo Withings…'); try { const o = await call('withings/conectar', 'POST'); location.href = o.url; } catch (e) { if (!e.login) toast('No se ha podido conectar con Withings: ' + e.message); } },
   wiupd: () => { toast('Comprobando Withings…'); wiLoad(true); },
   wioff: async (v, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Desconectar? Pulsa otra vez'; return; } try { await call('withings/desconectar', 'POST'); } catch (e) { /* da igual */ } wi = { conectado: false }; toast('Withings desconectado. El peso ya no se actualizará solo.'); draw(); },
+  lvgo: async () => { try { lv = await call('vivo/empezar', 'POST', { route: ($('lvr') || {}).value || null }); toast('Seguimiento preparado. En cuanto te muevas, se avisa a tus contactos.'); draw(); } catch (e) { if (!e.login) toast(e.message); } },
+  lvend: async (v, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Terminar? Pulsa otra vez'; return; } try { lv = await call('vivo/terminar', 'POST'); toast('Seguimiento terminado.'); draw(); } catch (e) { if (!e.login) toast(e.message); } },
+  lvshare: () => lvShare(),
+  lvcopy: async () => { try { await navigator.clipboard.writeText(lv.url); toast('Dirección copiada.'); } catch (e) { prompt('Copia la dirección:', lv.url); } },
+  lvkey: async (v, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = '¿Cambiar? Tendrás que ponerlo en Traccar'; return; } try { lv = await call('vivo/clave', 'POST'); toast('Identificador nuevo: ponlo en Traccar Client.'); draw(); } catch (e) { if (!e.login) toast(e.message); } },
+  lvtest: async () => { toast('Enviando correo de prueba…'); try { await call('vivo/probar', 'POST'); toast('Correo de prueba enviado. Si no llega, mira en spam.'); } catch (e) { if (!e.login) toast(e.message); } },
   rnew: () => openEditor(null), ropen: v => openEditor(v),
   rback: () => A.tab('rutas'),
   rmode: () => setDraw(!ed.draw),
@@ -961,6 +1011,8 @@ main.addEventListener('change', async e => {
   else if (i === 'ay') { ui.year = t.value; ui.cmp = null; draw(); }
   else if (i === 'ac') { ui.cmp = t.value; draw(); }
   else if (i === 'gyk' || i === 'gwk') { const v = Math.round(+t.value) || 0, g = goals(), y = $('ay').value; if (v < 0 || v > 100000) return toast('Ese valor no parece correcto.'); if (i === 'gwk') g.week = v; else { g.years = { ...g.years }; if (v) g.years[y] = v; else delete g.years[y]; } put('meta-goals', g); toast(v ? 'Objetivo guardado.' : 'Objetivo quitado.'); }
+  else if (i === 'lvm') { const l = t.value.split(/[,;\s]+/).map(x => x.trim()).filter(Boolean), bad = l.filter(x => !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(x)); if (bad.length) return toast('Revisa este correo: ' + bad[0]); setP({ liveMails: [...new Set(l)].slice(0, 10) }); toast(l.length ? 'Contactos guardados.' : 'Sin contactos: no se enviará correo.'); }
+  else if (i === 'lvr' && lv && lv.s && lv.s.st !== 'fin') { (async () => { try { lv = await call('vivo/empezar', 'POST', { route: t.value || null }); toast('Ruta del seguimiento cambiada.'); draw(); } catch (e) { if (!e.login) toast(e.message); } })(); }
   else if (/^gv[dl]-/.test(i)) { const id = i.slice(4), u = t.value.trim(), o = { ...gymVid() }; if (u && !GL().okUrl(u)) return toast('Pega un enlace que empiece por https://'); if (u) o[id] = u; else delete o[id]; put('meta-gymvid', { u: o }); toast(u ? 'Vídeo guardado para este ejercicio.' : 'Vuelve a abrir la búsqueda de YouTube.'); }
   else if (i === 'rnm' && ed) { ed.name = t.value; ed.dirty = true; }
   else if (i === 'rkd' && ed) { ed.kind = t.value; ed.dirty = true; t.closest('section').querySelector('#rsn + span').textContent = `Ajustar a ${ed.kind === 'btt' ? 'caminos y pistas' : 'carreteras'}. Si lo quitas, va en línea recta entre los puntos.`; renderRoute(); }
@@ -971,7 +1023,8 @@ main.addEventListener('change', async e => {
   else if (i === 'lnote') { clear(['lnote']); put('log-' + ui.date, { ...D['log-' + ui.date], note: t.value }); }
   else if (/^d[rm]\d$/.test(i)) { const d = prof().days.map(x => [...x]), n = +i[2]; d[n][i[1] === 'r' ? 0 : 1] = i[1] === 'r' ? t.value : +t.value; if (i[1] === 'r') { if (t.value === 'descanso') d[n][1] = 0; else if (!d[n][1]) d[n][1] = 60; } setP({ days: d }); }
   else if (i.startsWith('f-')) {
-    if (k === 'back') setP({ back: t.checked }); else if (k === 'rider') setP({ rider: t.value }); else if (k === 'gym') setP({ gym: +t.value });
+    if (k === 'name') setP({ name: t.value.trim().slice(0, 40) });
+    else if (k === 'back') setP({ back: t.checked }); else if (k === 'rider') setP({ rider: t.value }); else if (k === 'gym') setP({ gym: +t.value });
     else if (k === 'planStart') { if (t.value) setP({ planStart: E.monday(t.value) }); }
     else { const v = parseFloat(t.value), [a, b] = LIM[k]; if (k === 'weightGoal' && !t.value) setP({ weightGoal: null }); else if (v >= a && v <= b) setP({ [k]: v, ...(k === 'ftp' ? { ftpDate: today } : {}) }); else toast(`Ese valor no parece correcto (entre ${a} y ${b}).`); }
   }
@@ -1102,13 +1155,14 @@ const note = t => { $('msg').innerHTML = t ? `<div class="note" style="margin-to
 const useLocal = () => { localOnly = true; try { D = JSON.parse(localStorage.getItem(LS) || '{}'); } catch (e) { D = {}; } ready = true; note('Los datos se guardan solo en este navegador.'); draw(); };
 const boot = async saved => {
   if (saved && saved.ui) ui = { ...ui, ...saved.ui };
+  setInterval(() => { if (ui.tab === 'hoy' && lv && lv.s && lv.s.st !== 'fin' && !document.hidden) lvLoad(true); }, 3e4);
   if (location.hash === '#perfil') { ui.tab = 'perfil'; history.replaceState(null, '', location.pathname + location.search); }
   if (location.hash === '#rutas') { ui.tab = 'rutas'; history.replaceState(null, '', location.pathname + location.search); }
   if (!window.claude || !window.claude.use) {
     let r = null; try { r = await fetch('api/docs', { credentials: 'same-origin' }); } catch (e) { /* sin servidor */ }
     if (!r || !/json/.test(r.headers.get('content-type') || '')) return useLocal(); // GitHub Pages o archivo local
     cloud = {}; if (r.status === 401) return login();
-    try { await refresh(); pull(true); } catch (e) { note(esc(e.message)); }
+    try { await refresh(); if (E.ready(prof()) && !prof().name) setP({ name: 'Íñigo' }); pull(true); } catch (e) { note(esc(e.message)); }
     return;
   }
   claude.use('downloads').then(x => dl = x);
