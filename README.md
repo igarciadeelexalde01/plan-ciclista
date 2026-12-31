@@ -74,6 +74,14 @@ Sin esto, las rutas se pueden traer igualmente con «Importar GPX, TCX o FIT».
 2. En Cloudflare, en tu worker, añade los secretos `WITHINGS_CLIENT_ID` y `WITHINGS_CLIENT_SECRET`.
 3. En la app, en Perfil, pulsa «Conectar Withings». Desde entonces, cada pesada nueva actualiza el peso del perfil.
 
+## Opcional: seguimiento en directo
+
+1. En el móvil instala **Traccar Client**. En la app, en Perfil, Seguimiento en directo, verás la dirección del servidor y el identificador que hay que poner en Traccar Client.
+2. Para el correo automático: cuenta gratuita en <https://brevo.com>, verifica tu correo como remitente y crea una clave de API. En Cloudflare añade los secretos `BREVO_API_KEY` y `MAIL_FROM` (tu correo verificado).
+3. En Perfil escribe los correos de tus contactos. Cada salida: en Hoy, elige la ruta y pulsa «Empezar seguimiento».
+
+La página pública es `seguir.html#clave`. Solo muestra datos mientras dura el seguimiento y hasta 3 horas después; se cierra sola tras una hora parado.
+
 ## Si algo falla
 
 - **El repositorio no sale en Cloudflare:** en github.com/settings/installations, Cloudflare Workers and Pages > Configure, y añade el repositorio.
@@ -100,6 +108,7 @@ Sin esto, las rutas se pueden traer igualmente con «Importar GPX, TCX o FIT».
 - **Previsión del tiempo:** Open-Meteo, para la localidad que elijas en Hoy (Badajoz si no eliges otra). Se guarda una hora en la caché de Cloudflare.
 - **Rutas de Strava:** API oficial de Strava, solo si la conectas. Se usa para leer la ruta cuyo enlace pegas.
 - **Peso:** API de Withings, solo si la conectas. Solo se lee el peso.
+- **Correo del seguimiento en directo:** Brevo, solo si lo activas.
 - **Vídeos del gimnasio:** búsquedas en YouTube, o el enlace que pegues en cada ejercicio. Se abren en otra pestaña.
 
 Son gratuitos para uso personal. El servidor de la app hace de intermediario, así que no ven tu contraseña ni tus datos, solo los puntos de la ruta que dibujas y la localidad del tiempo.
