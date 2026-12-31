@@ -1,7 +1,7 @@
 /* Servidor de Plan ciclista en Cloudflare Workers.
    - Los archivos de public/ los sirve Cloudflare; aquí solo llega /api/*.
    - Tus datos viven en un Durable Object con SQLite (plan gratuito).
-   Secretos necesarios: APP_PASSWORD (12 caracteres o más). Opcionales: INTERVALS_API_KEY; STRAVA_CLIENT_ID y STRAVA_CLIENT_SECRET (rutas y salidas de Strava); WITHINGS_CLIENT_ID y WITHINGS_CLIENT_SECRET (peso). */
+   Secretos necesarios: APP_PASSWORD (12 caracteres o más). Opcionales: INTERVALS_API_KEY; STRAVA_CLIENT_ID y STRAVA_CLIENT_SECRET (rutas y salidas de Strava); WITHINGS_CLIENT_ID y WITHINGS_CLIENT_SECRET (peso); BREVO_API_KEY y MAIL_FROM (correo del seguimiento en directo). */
 import { DurableObject } from 'cloudflare:workers';
 
 const DIAS_SESION = 90, MAX_DOC = 200_000;
@@ -55,10 +55,75 @@ const intervals = async (env, ruta, o = {}) => {
   return r;
 };
 
+/* ---------- seguimiento en directo ----------
+   sec-live: { key (identificador de Traccar), s: sesión actual o última { id, tok, route, t0, st: 'esperando'|'activo'|'fin', fin, mailed, n } }
+   sec-livp-<id>: puntos [t (s), lat, lon, alt|null] */
+const hexId = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, '0')).join('');
+const hav = (a, b) => { const R = 6371e3, r = Math.PI / 180, dl = (b[1] - a[1]) * r, df = (b[2] - a[2]) * r * Math.cos((a[1] + b[1]) * r / 2); return R * Math.sqrt(dl * dl + df * df); };
+/* cierra la sesión si lleva 1 h sin moverse (o sin señal) */
+const vivoCierre = (L, pts, now) => {
+  const s = L && L.s; if (!s || s.st === 'fin') return false;
+  const last = pts.length ? pts[pts.length - 1][0] : Math.floor(s.t0 / 1000), ref = pts.length ? pts[pts.length - 1] : null;
+  let still = false;
+  if (ref && s.st === 'activo') { const h = pts.filter(p => p[0] >= ref[0] - 3600); still = ref[0] - h[0][0] >= 3540 && h.every(p => hav(p, ref) < 150); }
+  if (now / 1000 - last > 3600 || still) { s.st = 'fin'; s.fin = still ? (pts.find(p => p[0] >= ref[0] - 3600) || ref)[0] * 1000 : last * 1000; return true; }
+  return false;
+};
+const mailVivo = async (env, db, L, origin) => {
+  const p = JSON.parse(await db.uno('profile') || '{}'), to = (Array.isArray(p.liveMails) ? p.liveMails : []).filter(x => /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(x)).slice(0, 10);
+  if (!env.BREVO_API_KEY || !env.MAIL_FROM || !to.length) return 'sin';
+  let rn = ''; if (L.s.route) { const r = JSON.parse(await db.uno('route-' + L.s.route) || 'null'); rn = r ? String(r.name || '') : ''; }
+  const nm = String(p.name || 'Tu ciclista').slice(0, 40), link = `${origin}/seguir.html#${L.s.tok}`, e = t => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const html = `<p style="font:16px sans-serif">${e(nm)} ha empezado a rodar${rn ? ' por <b>' + e(rn) + '</b>' : ''}.</p><p style="font:16px sans-serif"><a href="${link}" style="background:#d4102a;color:#fff;padding:10px 16px;border-radius:6px;text-decoration:none;display:inline-block">Seguir en directo</a></p><p style="font:13px sans-serif;color:#666">El enlace funciona hasta 3 horas después de terminar la salida.</p>`;
+  try { const r = await fetch(`${env.BREVO_URL}/v3/smtp/email`, { method: 'POST', headers: { 'api-key': env.BREVO_API_KEY, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify({ sender: { email: env.MAIL_FROM, name: nm + ' en bici' }, to: to.map(email => ({ email })), subject: `${nm} ha empezado a rodar: síguele en directo`, htmlContent: html, textContent: `${nm} ha empezado a rodar${rn ? ' por ' + rn : ''}. Síguele en directo: ${link}` }) }); return r.ok ? 'ok' : 'error ' + r.status; } catch { return 'sin conexión'; }
+};
+/* lo que no necesita sesión: posiciones de Traccar y la página pública */
+async function vivoPublico(req, env, url, ctx) {
+  const db = env.DATOS.get(env.DATOS.idFromName('principal')), ruta = url.pathname, m = req.method, now = Date.now();
+  if (ruta === '/api/vivo/pos') {
+    if (m === 'HEAD' || m === 'OPTIONS') return new Response(null, { status: 200 });
+    let q = Object.fromEntries(url.searchParams), j = null;
+    if (m === 'POST') { const ct = req.headers.get('content-type') || '', txt = (await req.text()).slice(0, 20000); if (/json/.test(ct) || /^\s*\{/.test(txt)) { try { j = JSON.parse(txt); } catch { j = null; } } else q = { ...q, ...Object.fromEntries(new URLSearchParams(txt)) }; }
+    const loc = j && (j.location || j), co = loc && loc.coords;
+    const id = String((j && (j.device_id || j.id)) || q.id || q.deviceid || '');
+    const lat = +(co ? co.latitude : q.lat), lon = +(co ? co.longitude : q.lon), alt = co ? co.altitude : q.altitude;
+    let ts = co ? Date.parse(loc.timestamp) : q.timestamp ? (/^\d+$/.test(q.timestamp) ? +q.timestamp * (q.timestamp.length > 11 ? 1 : 1000) : Date.parse(q.timestamp)) : now;
+    if (!isFinite(ts) || ts > now + 6e5 || ts < now - 864e5) ts = now;
+    const L = JSON.parse(await db.uno('sec-live') || 'null');
+    if (!L || !L.key || !id || !igual(id, L.key)) return new Response('desconocido', { status: 403 });
+    if (!isFinite(lat) || !isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180 || (!lat && !lon)) return new Response('ok');
+    const s = L.s; if (!s || s.st === 'fin') return new Response('ok'); /* sin seguimiento abierto no se guarda nada */
+    if (ts < s.t0 - 6e5) return new Response('ok');
+    const k = 'sec-livp-' + s.id, pts = JSON.parse(await db.uno(k) || '[]'), p = [Math.round(ts / 1000), Math.round(lat * 1e6) / 1e6, Math.round(lon * 1e6) / 1e6, isFinite(+alt) && alt !== null && alt !== '' ? Math.round(+alt) : null];
+    const lastP = pts[pts.length - 1];
+    if (!lastP || p[0] > lastP[0]) { pts.push(p); if (pts.length > 6000) pts.splice(1, pts.length - 6000); }
+    if (s.st === 'esperando' && pts.length >= 2 && hav(pts[0], p) > 250) { s.st = 'activo'; s.ta = p[0] * 1000; if (!s.mailed) { s.mailed = true; s.mail = await mailVivo(env, db, L, url.origin); } }
+    vivoCierre(L, pts, now);
+    s.n = pts.length; s.last = p[0] * 1000;
+    await db.ponerVarios([[k, JSON.stringify(pts)], ['sec-live', JSON.stringify(L)]]);
+    return new Response('ok');
+  }
+  const v = /^\/api\/vivo\/ver\/([0-9a-f]{32})$/.exec(ruta);
+  if (v && m === 'GET') {
+    const L = JSON.parse(await db.uno('sec-live') || 'null'), s = L && L.s;
+    if (!s || !igual(v[1], s.tok)) return json({ error: 'Este enlace no existe o ya ha caducado.' }, 404);
+    const pts = JSON.parse(await db.uno('sec-livp-' + s.id) || '[]');
+    if (vivoCierre(L, pts, now)) await db.poner('sec-live', JSON.stringify(L));
+    if (s.st === 'fin' && now - s.fin > 3 * 36e5) return json({ error: 'Este seguimiento terminó hace más de 3 horas.' }, 410);
+    const p = JSON.parse(await db.uno('profile') || '{}');
+    let route = null;
+    if (s.route) { const r = JSON.parse(await db.uno('route-' + s.route) || 'null'), t = JSON.parse(await db.uno('rpt-' + s.route) || 'null'); if (r && t && Array.isArray(t.la)) { const n = t.la.length, k = Math.max(1, Math.ceil(n / 2500)), la = [], lo = [], el = []; for (let i = 0; i < n; i += k) { la.push(t.la[i]); lo.push(t.lo[i]); el.push(t.el ? t.el[i] : null); } if ((n - 1) % k) { la.push(t.la[n - 1]); lo.push(t.lo[n - 1]); el.push(t.el ? t.el[n - 1] : null); } route = { name: String(r.name || ''), la, lo, el }; } }
+    const k = Math.max(1, Math.ceil(pts.length / 3000));
+    return new Response(JSON.stringify({ name: String(p.name || '').slice(0, 40), st: s.st, t0: s.t0, ta: s.ta || null, fin: s.fin || null, now, route, pts: pts.filter((x, i) => i % k === 0 || i === pts.length - 1) }), { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex' } });
+  }
+  return json({ error: 'No encontrado.' }, 404);
+}
+
 async function api(req, env, url) {
   const ruta = url.pathname, m = req.method;
   if (!env.APP_PASSWORD || env.APP_PASSWORD.length < 12) return json({ error: 'Falta configurar APP_PASSWORD, con 12 caracteres o más.' }, 503);
-  if (m !== 'GET' && req.headers.get('origin') !== url.origin) return json({ error: 'Origen no permitido.' }, 403);
+  if (ruta === '/api/vivo/pos' || ruta.startsWith('/api/vivo/ver/')) return vivoPublico(req, env, url); /* Traccar y la página pública: sin sesión ni cookie */
+  if (m !== 'GET' && m !== 'HEAD' && req.headers.get('origin') !== url.origin) return json({ error: 'Origen no permitido.' }, 403);
   const db = env.DATOS.get(env.DATOS.idFromName('principal')), seg = url.protocol === 'https:' ? ' Secure;' : '';
 
   if (ruta === '/api/login' && m === 'POST') {
@@ -73,26 +138,27 @@ async function api(req, env, url) {
   /* vuelta de Strava tras dar permiso. Llega desde strava.com, así que la cookie de sesión (SameSite=Strict) no viaja: se comprueba con el «state» de un solo uso */
   if (ruta === '/api/strava/vuelta' && m === 'GET') {
     const pag = (t, ok) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="${ok ? 1 : 30};url=/#rutas"><title>Strava</title><body style="font:18px system-ui;padding:24px"><p>${t}</p><p><a href="/#rutas">Volver a la app</a></p>`, { status: ok ? 200 : 400, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; base-uri 'none'" } });
-    const st = JSON.parse(await db.uno('sec-oauth') || 'null'), q = url.searchParams.get('state') || '', code = url.searchParams.get('code') || '';
-    await db.borrar('sec-oauth');
-    if (!st || st.t < Date.now() || !igual(q, st.s)) return pag('El enlace ha caducado. Vuelve a la app y pulsa otra vez «Conectar Strava».');
+    const q = url.searchParams.get('state') || '', code = url.searchParams.get('code') || '';
+    if (!q && !code && !url.searchParams.get('error')) return new Response('ok', { headers: { 'content-type': 'text/plain' } });
+    if (!await stUse(db, 'sec-oauth', q)) { const t = JSON.parse(await db.uno('sec-strava') || 'null'); return t && t.at0 && Date.now() - t.at0 < 3e5 ? pag('Strava conectado. Volviendo a la app…', true) : pag('El enlace ha caducado. Vuelve a la app y pulsa otra vez «Conectar Strava».'); }
     if (url.searchParams.get('error') || !code) return pag('No se ha dado permiso a la app. Puedes volver a intentarlo cuando quieras.');
     if (!/(^|,)read(,|$)/.test(url.searchParams.get('scope') || '')) return pag('Hace falta marcar el permiso de ver tus datos públicos. Vuelve a intentarlo.');
     const r = await stravaToken(env, { grant_type: 'authorization_code', code });
     if (!r.ok) return pag('Strava no ha aceptado la conexión: ' + r.error);
-    await db.poner('sec-strava', JSON.stringify({ ...r.tok, act: /activity:read/.test(url.searchParams.get('scope') || '') }));
+    await db.poner('sec-strava', JSON.stringify({ ...r.tok, act: /activity:read/.test(url.searchParams.get('scope') || ''), at0: Date.now() }));
     return pag('Strava conectado. Volviendo a la app…', true);
   }
   /* vuelta de Withings tras dar permiso (como la de Strava: sin cookie, con «state» de un solo uso) */
+  if ((ruta === '/api/withings/vuelta' || ruta === '/api/strava/vuelta') && m === 'HEAD') return new Response(null, { status: 200 });
   if (ruta === '/api/withings/vuelta' && m === 'GET') {
     const pag = (t, ok) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="refresh" content="${ok ? 1 : 30};url=/#perfil"><title>Withings</title><body style="font:18px system-ui;padding:24px"><p>${t}</p><p><a href="/#perfil">Volver a la app</a></p>`, { status: ok ? 200 : 400, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; base-uri 'none'" } });
-    const st = JSON.parse(await db.uno('sec-oauthw') || 'null'), q = url.searchParams.get('state') || '', code = url.searchParams.get('code') || '';
-    await db.borrar('sec-oauthw');
-    if (!st || st.t < Date.now() || !igual(q, st.s)) return pag('El enlace ha caducado. Vuelve a la app y pulsa otra vez «Conectar Withings».');
+    const q = url.searchParams.get('state') || '', code = url.searchParams.get('code') || '';
+    if (!q && !code) return new Response('ok', { headers: { 'content-type': 'text/plain' } }); /* visita de comprobación de Withings */
+    if (!await stUse(db, 'sec-oauthw', q)) { const t = JSON.parse(await db.uno('sec-withings') || 'null'); return t && t.at0 && Date.now() - t.at0 < 3e5 ? pag('Withings conectado. Volviendo a la app…', true) : pag('El enlace ha caducado. Vuelve a la app y pulsa otra vez «Conectar Withings».'); }
     if (!code) return pag('No se ha dado permiso a la app. Puedes volver a intentarlo cuando quieras.');
     const r = await withingsToken(env, { grant_type: 'authorization_code', code, redirect_uri: url.origin + '/api/withings/vuelta' });
     if (!r.ok) return pag('Withings no ha aceptado la conexión: ' + r.error);
-    await db.poner('sec-withings', JSON.stringify(r.tok));
+    await db.poner('sec-withings', JSON.stringify({ ...r.tok, at0: Date.now() }));
     return pag('Withings conectado. Volviendo a la app…', true);
   }
   if (!await sesion(req, env)) return json({ error: 'Hace falta entrar.', login: true }, 401);
@@ -181,8 +247,7 @@ async function api(req, env, url) {
   if (ruta.startsWith('/api/strava/')) {
     if (!env.STRAVA_CLIENT_ID || !env.STRAVA_CLIENT_SECRET) return json({ error: 'Falta configurar STRAVA_CLIENT_ID y STRAVA_CLIENT_SECRET en Cloudflare.' }, 503);
     if (ruta === '/api/strava/conectar' && m === 'POST') {
-      const st = [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, '0')).join('');
-      await db.poner('sec-oauth', JSON.stringify({ s: st, t: Date.now() + 6e5 }));
+      const st = await stNew(db, 'sec-oauth');
       const back = url.origin + '/api/strava/vuelta';
       return json({ url: `${env.STRAVA_URL}/oauth/authorize?client_id=${encodeURIComponent(env.STRAVA_CLIENT_ID)}&redirect_uri=${encodeURIComponent(back)}&response_type=code&approval_prompt=auto&scope=read,read_all,activity:read_all&state=${st}` });
     }
@@ -250,8 +315,7 @@ async function api(req, env, url) {
   if (ruta.startsWith('/api/withings/')) {
     if (!env.WITHINGS_CLIENT_ID || !env.WITHINGS_CLIENT_SECRET) return json({ error: 'Falta configurar WITHINGS_CLIENT_ID y WITHINGS_CLIENT_SECRET en Cloudflare.' }, 503);
     if (ruta === '/api/withings/conectar' && m === 'POST') {
-      const st = [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, '0')).join('');
-      await db.poner('sec-oauthw', JSON.stringify({ s: st, t: Date.now() + 6e5 }));
+      const st = await stNew(db, 'sec-oauthw');
       return json({ url: `${env.WITHINGS_ACC}/oauth2_user/authorize2?response_type=code&client_id=${encodeURIComponent(env.WITHINGS_CLIENT_ID)}&scope=user.metrics&redirect_uri=${encodeURIComponent(url.origin + '/api/withings/vuelta')}&state=${st}` });
     }
     if (ruta === '/api/withings/estado' && m === 'GET') return json({ conectado: !!await db.uno('sec-withings') });
@@ -268,6 +332,24 @@ async function api(req, env, url) {
       l.sort((a, b) => a.t - b.t);
       return json({ pesos: l.slice(-200) });
     }
+    return json({ error: 'No encontrado.' }, 404);
+  }
+  /* seguimiento en directo: configuración y sesión (con sesión de la app) */
+  if (ruta.startsWith('/api/vivo/')) {
+    let L = JSON.parse(await db.uno('sec-live') || 'null');
+    if (!L || !L.key) { L = { key: 'pc' + hexId(12), s: (L && L.s) || null }; await db.poner('sec-live', JSON.stringify(L)); }
+    const pts = L.s ? JSON.parse(await db.uno('sec-livp-' + L.s.id) || '[]') : [];
+    if (vivoCierre(L, pts, Date.now())) await db.poner('sec-live', JSON.stringify(L));
+    const out = () => { const s = L.s; return { key: L.key, url: url.origin + '/api/vivo/pos', correo: !!(env.BREVO_API_KEY && env.MAIL_FROM), s: s ? { st: s.st, route: s.route, t0: s.t0, ta: s.ta || null, fin: s.fin || null, last: s.last || null, n: s.n || 0, mail: s.mail || '', link: url.origin + '/seguir.html#' + s.tok } : null }; };
+    if (ruta === '/api/vivo/estado' && m === 'GET') return json(out());
+    if (ruta === '/api/vivo/empezar' && m === 'POST') {
+      const b = await req.json().catch(() => ({})), r = typeof b.route === 'string' && /^[\w-]{1,60}$/.test(b.route) ? b.route : null;
+      if (L.s && L.s.st !== 'fin') { L.s.route = r; } else { if (L.s) await db.borrar('sec-livp-' + L.s.id); L.s = { id: hexId(6), tok: hexId(16), route: r, t0: Date.now(), st: 'esperando', mailed: false, n: 0 }; }
+      await db.poner('sec-live', JSON.stringify(L)); return json(out());
+    }
+    if (ruta === '/api/vivo/terminar' && m === 'POST') { if (L.s && L.s.st !== 'fin') { L.s.st = 'fin'; L.s.fin = Date.now(); await db.poner('sec-live', JSON.stringify(L)); } return json(out()); }
+    if (ruta === '/api/vivo/clave' && m === 'POST') { L.key = 'pc' + hexId(12); await db.poner('sec-live', JSON.stringify(L)); return json(out()); }
+    if (ruta === '/api/vivo/probar' && m === 'POST') { if (!L.s) return json({ error: 'Empieza antes un seguimiento.' }, 400); const r = await mailVivo(env, db, L, url.origin); return r === 'ok' ? json({ ok: true }) : json({ error: r === 'sin' ? 'Falta configurar el correo o no hay contactos.' : 'Brevo: ' + r }, 502); }
     return json({ error: 'No encontrado.' }, 404);
   }
   if (ruta.startsWith('/api/intervals/')) {
@@ -330,10 +412,23 @@ const withingsToken = async (env, extra) => {
   if (!o || o.status !== 0 || !b || !b.access_token) { const c = o ? o.status : r.status; return { ok: false, error: c === 401 || c === 503 ? 'revisa WITHINGS_CLIENT_ID, WITHINGS_CLIENT_SECRET y la dirección de vuelta (código ' + c + ')' : 'código ' + c, mal: [100, 101, 102, 200, 401].includes(c) }; }
   return { ok: true, tok: { at: b.access_token, rt: b.refresh_token, exp: Math.floor(Date.now() / 1000) + (+b.expires_in || 10800) } };
 };
+/* «state» de OAuth: se guardan varios (por si pulsas dos veces) y caducan a los 10 minutos */
+const stNew = async (db, key) => {
+  const st = [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, '0')).join('');
+  let l = JSON.parse(await db.uno(key) || '[]'); if (!Array.isArray(l)) l = [];
+  l = [...l.filter(x => x.t > Date.now()), { s: st, t: Date.now() + 6e5 }].slice(-5);
+  await db.poner(key, JSON.stringify(l)); return st;
+};
+const stUse = async (db, key, q) => {
+  let l = JSON.parse(await db.uno(key) || '[]'); if (!Array.isArray(l)) l = [l].filter(Boolean);
+  const ok = l.some(x => x && x.t > Date.now() && igual(q, x.s));
+  if (ok) { l = l.filter(x => x && x.t > Date.now() && !igual(q, x.s)); await db.poner(key, JSON.stringify(l)); }
+  return ok;
+};
 const limpiaClave = v => limpio(v).replace(/[^\x21-\x7e]/g, '').replace(/["'`]/g, '').replace(/^(INTERVALS_)?API_KEY[:=]/i, '');
 export default {
   async fetch(req, env0) {
-    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', SEARCH_URL: env0.SEARCH_URL || 'https://nominatim.openstreetmap.org', WX_URL: env0.WX_URL || 'https://api.open-meteo.com', APP_PASSWORD: limpio(env0.APP_PASSWORD), STRAVA_CLIENT_ID: limpiaClave(env0.STRAVA_CLIENT_ID), STRAVA_CLIENT_SECRET: limpiaClave(env0.STRAVA_CLIENT_SECRET), STRAVA_URL: env0.STRAVA_URL || 'https://www.strava.com', WITHINGS_CLIENT_ID: limpiaClave(env0.WITHINGS_CLIENT_ID), WITHINGS_CLIENT_SECRET: limpiaClave(env0.WITHINGS_CLIENT_SECRET), WITHINGS_URL: env0.WITHINGS_URL || 'https://wbsapi.withings.net', WITHINGS_ACC: env0.WITHINGS_ACC || 'https://account.withings.com', INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
+    const env = { ASSETS: env0.ASSETS, DATOS: env0.DATOS, INTERVALS_URL: env0.INTERVALS_URL, GEO_ROUTER_URL: env0.GEO_ROUTER_URL || 'https://brouter.de', ELEV_URL: env0.ELEV_URL || 'https://api.open-meteo.com', SEARCH_URL: env0.SEARCH_URL || 'https://nominatim.openstreetmap.org', WX_URL: env0.WX_URL || 'https://api.open-meteo.com', APP_PASSWORD: limpio(env0.APP_PASSWORD), STRAVA_CLIENT_ID: limpiaClave(env0.STRAVA_CLIENT_ID), STRAVA_CLIENT_SECRET: limpiaClave(env0.STRAVA_CLIENT_SECRET), STRAVA_URL: env0.STRAVA_URL || 'https://www.strava.com', WITHINGS_CLIENT_ID: limpiaClave(env0.WITHINGS_CLIENT_ID), WITHINGS_CLIENT_SECRET: limpiaClave(env0.WITHINGS_CLIENT_SECRET), WITHINGS_URL: env0.WITHINGS_URL || 'https://wbsapi.withings.net', WITHINGS_ACC: env0.WITHINGS_ACC || 'https://account.withings.com', BREVO_API_KEY: limpiaClave(env0.BREVO_API_KEY), MAIL_FROM: limpio(env0.MAIL_FROM), BREVO_URL: env0.BREVO_URL || 'https://api.brevo.com', INTERVALS_API_KEY: limpiaClave(env0.INTERVALS_API_KEY) };
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try { return await api(req, env, url); } catch (e) { return json({ error: e.intervals ? e.message : 'Error del servidor: ' + String(e && e.message || e).slice(0, 160) }, e.intervals ? 502 : 500); }
