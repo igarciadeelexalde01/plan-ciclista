@@ -5,7 +5,7 @@
 import { DurableObject } from 'cloudflare:workers';
 
 const DIAS_SESION = 90, MAX_DOC = 200_000;
-const DOC = /^(profile|(race|ov|ck|log|ride|trk|route|rpt|test|meta|gym)-[\w-]{1,60})$/, EV = /^plan-ciclista-\d{4}-\d{2}-\d{2}$/, FECHA = /^\d{4}-\d{2}-\d{2}$/;
+const DOC = /^(profile|(race|ov|ck|log|ride|trk|route|rpt|test|meta|gym|act)-[\w-]{1,60})$/, EV = /^plan-ciclista-\d{4}-\d{2}-\d{2}$/, FECHA = /^\d{4}-\d{2}-\d{2}$/;
 const json = (o, status = 200, h = {}) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...h } });
 const enc = new TextEncoder();
 const hmac = async (clave, txt) => {
@@ -367,7 +367,9 @@ async function api(req, env, url) {
       if (!FECHA.test(a) || !FECHA.test(b)) return json({ error: 'Fechas no válidas.' }, 400);
       const l = await (await intervals(env, `/athlete/0/wellness?oldest=${a}&newest=${b}`)).json();
       const n = (v, k = 1) => typeof v === 'number' && isFinite(v) && v > 0 ? Math.round(v * k) / k : null;
-      return json({ dias: (Array.isArray(l) ? l : []).map(x => ({ d: String(x.id || '').slice(0, 10), r: n(x.restingHR), h: n(x.hrv), s: x.sleepSecs > 0 ? Math.round(x.sleepSecs / 360) / 10 : null, q: n(x.sleepScore), st: n(x.steps) })).filter(x => FECHA.test(x.d) && (x.r || x.h || x.s)) });
+      /* resto de campos de bienestar que la pulsera (vía Zepp) deje en Intervals: se guardan tal cual llegan, y los que falten quedan vacíos */
+      const extra = x => { const e = { fc_sueno: n(x.avgSleepingHR, 0), vfc_sdnn: n(x.hrvSDNN), sueno_calidad: n(x.sleepQuality, 0), spo2: n(x.spO2), resp: n(x.respiration), estres: n(x.stress, 0), listo: n(x.readiness, 0), bateria: n(x.bodyBattery, 0) }; for (const k in e) if (e[k] == null) delete e[k]; return Object.keys(e).length ? e : null; };
+      return json({ dias: (Array.isArray(l) ? l : []).map(x => ({ d: String(x.id || '').slice(0, 10), r: n(x.restingHR), h: n(x.hrv), s: x.sleepSecs > 0 ? Math.round(x.sleepSecs / 360) / 10 : null, q: n(x.sleepScore), st: n(x.steps), e: extra(x) })).filter(x => FECHA.test(x.d) && (x.r || x.h || x.s || x.e)) });
     }
     const f = /^\/api\/intervals\/archivo\/(\w+)$/.exec(ruta);
     if (f && m === 'GET') { const r = await intervals(env, `/activity/${f[1]}/${url.searchParams.has('fit') ? 'fit-file' : 'file'}`); /* ?fit: versión .FIT creada por Intervals */ return new Response(r.body, { headers: { 'content-type': 'application/octet-stream', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } }); }
