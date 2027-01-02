@@ -358,7 +358,8 @@ async function api(req, env, url) {
       const a = url.searchParams.get('desde') || '', b = url.searchParams.get('hasta') || '';
       if (!FECHA.test(a) || !FECHA.test(b)) return json({ error: 'Fechas no válidas.' }, 400);
       const l = await (await intervals(env, `/athlete/0/activities?oldest=${a}&newest=${b}&fields=id,start_date_local,type,source,icu_ftp`)).json();
-      return json({ salidas: l.filter(x => x.source !== 'STRAVA' && /ride/i.test(x.type || '')).map(x => ({ id: String(x.id), fecha: String(x.start_date_local || '').slice(0, 10), ftp: +x.icu_ftp || null })), strava: l.filter(x => x.source === 'STRAVA').length });
+      /* las salidas que llegan por la pulsera (Zepp/Amazfit) no se importan: la bici se cuenta desde el BiNavi, el Garmin o el MyWhoosh, y así no se duplica */
+      return json({ salidas: l.filter(x => x.source !== 'STRAVA' && !/zepp|amazfit|huami/i.test(String(x.source || '')) && /ride/i.test(x.type || '')).map(x => ({ id: String(x.id), fecha: String(x.start_date_local || '').slice(0, 10), ftp: +x.icu_ftp || null })), strava: l.filter(x => x.source === 'STRAVA').length });
     }
     /* bienestar: sueño, pulso en reposo y VFC de la pulsera (Amazfit u otra) que llega a Intervals */
     if (ruta === '/api/intervals/bienestar' && m === 'GET') {
