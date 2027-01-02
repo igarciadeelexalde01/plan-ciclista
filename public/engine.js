@@ -48,6 +48,7 @@ function fit(min, n, main, nMin = 1) {
 const L = (o, n, lo) => o.light ? Math.max(lo, n - 1) : n;
 const K = E.K = {
   descanso: { t: 'Descanso', f: 0, b: () => [], why: 'Hoy toca recuperar. Es parte del plan, no un hueco.' },
+  solo: { t: 'Solo gimnasio', f: 0, b: () => [], why: 'Hoy solo gimnasio: nada de bici. La lista de ejercicios está abajo.' },
   suave: { t: 'Rodaje suave', f: 0, b: (m) => [st(600, .45, .62, 'Entrar en calor', 'w', { ramp: 1 }), st(m * 60 - 900, .58, .68, 'Rodaje'), cool(300)], why: 'Suma kilómetros sin gastar lo que necesitas para las sesiones duras.' },
   recuperacion: { t: 'Recuperación', f: 0, b: (m) => [st(m * 60, .42, .55, 'Muy suave', 'r')], why: 'Soltar piernas. Si dudas, ve más despacio.' },
   fondo: { t: 'Fondo', f: 0, b: (m) => [st(900, .45, .65, 'Entrar en calor', 'w', { ramp: 1 }), st(m * 60 - 1500, .62, .74, 'Fondo'), cool()], why: 'Base aeróbica: cuanto mejor sea, antes te recuperas de cada arreón.' },
