@@ -65,3 +65,7 @@ test('la pulsera suaviza la sesión dura solo hoy y se puede desactivar', () => 
   const d1 = E.day({ p, today: hard, well: well1 }, hard); assert.ok(d1.msg.some(m => /pulsera/.test(m)));
   assert.equal(E.day({ p, today: hard, well: { lvl: 0, why: [] } }, hard).msg.length, E.day({ p }, hard).msg.length);
 });
+test('día solo de gimnasio: sin bici, con la lista completa de gimnasio', () => {
+  const d = E.day({ p, ov: { '2027-01-05': { kind: 'solo', min: 1, gym: 'completo' } } }, '2027-01-05');
+  assert.equal(d.ses.kind, 'solo'); assert.equal(d.ses.min, 0); assert.equal(d.gym, 'completo');
+});
